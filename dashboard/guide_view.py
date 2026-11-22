@@ -18,13 +18,42 @@ def guide_html(name):
     source = (PROJECT / "README.md").read_text()
     body = markdown(source, extensions=["fenced_code", "tables", "toc"])
     return f"""<!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Gantumoote · Setup guide</title>
 <style>
-body{{font:16px/1.6 system-ui;background:#141119;color:#eee4f0;max-width:820px;margin:30px auto;padding:20px}}
-a{{color:#ffb36a}} pre{{overflow:auto;background:#241b2c;padding:15px;border-radius:10px}}
-th,td{{padding:.5rem;border-bottom:1px solid #61455c;text-align:left}}
+:root {{
+    color-scheme: light dark;
+    --paper: #fdfcf9; --ink: #271f20; --line: #ded7cf; --soft: #f1ede8; --link: #803803;
+    background: var(--paper); color: var(--ink);
+}}
+@media (prefers-color-scheme: dark) {{
+    :root {{ --paper: #221c28; --ink: #f5eef5; --line: #45394a; --soft: #302638; --link: #ffba80; }}
+}}
+* {{ box-sizing: border-box }}
+body {{ margin: 0; font: 16px/1.65 system-ui, sans-serif }}
+nav {{ position: sticky; top: 0; background: var(--paper); border-bottom: 1px solid var(--line); }}
+nav div, article {{ max-width: 860px; padding-inline: clamp(18px, 5vw, 40px); margin: auto; }}
+nav div {{ display: flex; align-items: center; flex-wrap: wrap; gap: 6px 20px; }}
+nav a {{ display: inline-flex; align-items: center; min-height: 46px; font-size: 14px; font-weight: 650; }}
+article {{ padding-block: 21px 48px; overflow-wrap: anywhere }}
+h1, h2, h3 {{ line-height: 1.24; scroll-margin-top: 110px }}
+h1 {{ font-size: clamp(29px, 6vw, 42px); letter-spacing: -.035em; }}
+h2 {{ padding-top: 18px; border-top: 1px solid var(--line); margin-top: 32px; }}
+a {{ color: var(--link); text-underline-offset: .17em }}
+a:focus-visible {{ outline: 2px solid currentColor; outline-offset: 3px }}
+code {{ background: var(--soft); border-radius: 4px; padding: 2px 4px }}
+pre, table {{ overflow: auto; max-width: 100%; }}
+pre {{ padding: 15px; background: var(--soft); border-radius: 10px; }}
+pre code {{ padding: 0; }}
+table {{ display: block; border-collapse: collapse; }}
+th, td {{ padding: .5rem; border-bottom: 1px solid var(--line); text-align: left; }}
 </style>
-<nav><a href="/">← Dashboard</a> · <a href="#{GUIDES[name]}">Go to this section ↓</a></nav>
-{body}
+</head>
+<body>
+<nav aria-label="Setup guide"><div><a href="/">← Dashboard</a><a href="#{GUIDES[name]}">Jump to this section ↓</a></div></nav>
+<article>{body}</article>
+</body>
 </html>"""

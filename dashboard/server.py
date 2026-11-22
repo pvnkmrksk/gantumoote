@@ -29,7 +29,7 @@ from pywebpush import WebPushException, webpush
 from . import flash
 from .ble import reception_history
 from .guide_view import guide_html, GUIDES
-from .portal import ClosingConnection, Portal
+from .portal import ALL_TRACKERS, ClosingConnection, Portal
 from .settings import DATA, HERE, LOCAL_URL, PRIVATE, PUSH_DB, public_url, write_private
 
 COOKIE_NAME = "gantu_session"
@@ -39,6 +39,8 @@ ASSETS = {
     "trajectory.js": "application/javascript",
     "ui.js": "application/javascript",
     "devices.js": "application/javascript",
+    "refresh.js": "application/javascript",
+    "icons.svg": "image/svg+xml",
     "ui.css": "text/css",
     "flash.css": "text/css",
 }
@@ -104,7 +106,7 @@ class Dashboard(ThreadingHTTPServer):
             data["collector"]["subscribers"] = db.execute("SELECT COUNT(*) FROM subscriptions").fetchone()[0]
         return data
 
-    def push(self, title, body):
+    def push(self, title, body, device_id=None):
         with self.push_db() as db:
             subscriptions = db.execute("SELECT endpoint, subscription FROM subscriptions").fetchall()
         delivered = 0
@@ -112,7 +114,7 @@ class Dashboard(ThreadingHTTPServer):
             try:
                 webpush(
                     subscription_info=json.loads(subscription),
-                    data=json.dumps({"title": title, "body": body}),
+                    data=json.dumps({"title": title, "body": body, "device_id": device_id}),
                     vapid_private_key=str(self.vapid_key),
                     vapid_claims={"sub": public_url()},
                     timeout=10,
@@ -205,7 +207,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(401, {"error": "Sign in required"})
 
         if path == "/":
-            boot = json.dumps({"access": self.server.access, "history": self.server.history()}).replace(
+            device = parse_qs(url.query).get("device", [None])[0]
+            try:
+                history = self.server.history(device)
+            except ValueError:
+                history = self.server.history()
+            boot = json.dumps({"access": self.server.access, "history": history}).replace(
                 "<", "\\u003c"
             )
             page = (HERE / "ui.html").read_text().replace("__BOOT_JSON__", boot)
@@ -244,26 +251,34 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, guide_html(name), "text/html; charset=utf-8")
         if path == "/api/devices":
             return self.send(200, self.server.portal.inventory())
+        if path == "/api/connections/apple/fetch":
+            return self.send(200, self.server.portal.apple_fetch_status())
         if path == "/api/push-config":
             return self.send(200, {"public_key": self.server.push_key})
         if path in ("/api/history", "/api/packets", "/history.csv"):
-            device = parse_qs(url.query).get("device", [None])[0]
+            query = parse_qs(url.query)
+            device = query.get("device", [None])[0]
             try:
                 if path == "/api/packets":
                     return self.send(200, self.server.portal.packets(device))
                 history = self.server.history(device)
+                if path == "/api/history":
+                    if history["provider"] == "hubble" and query.get("packets") == ["1"]:
+                        history["packets"] = self.server.portal.packets(history["device_id"])["packets"]
+                    return self.send(200, history)
             except ValueError:
                 return self.send(404, {"error": "Device not found"})
-            if path == "/api/history":
-                return self.send(200, history)
             with io.StringIO() as stream:
-                writer = csv.DictWriter(
-                    stream,
-                    fieldnames=["timestamp", "latitude", "longitude", "accuracy_m", "status", "temp_c"],
-                    extrasaction="ignore",
-                )
+                fields = ["timestamp", "latitude", "longitude", "accuracy_m", "status", "temp_c"]
+                if device == ALL_TRACKERS:
+                    fields += ["device_id", "device_name", "provider"]
+                writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
                 writer.writeheader()
-                writer.writerows(history["reports"])
+                for report in history["reports"]:
+                    name = report.get("device_name", "")
+                    if name.lstrip().startswith(("=", "+", "-", "@")):
+                        report = {**report, "device_name": "'" + name}
+                    writer.writerow(report)
                 return self.send(
                     200,
                     stream.getvalue(),
@@ -300,6 +315,20 @@ class Handler(BaseHTTPRequestHandler):
             db.execute("INSERT OR REPLACE INTO subscriptions VALUES(?,?)", (endpoint, json.dumps(data)))
         return {"ok": True}
 
+    def apple_sign_in_origin(self):
+        origin = self.headers.get("Origin", "")
+        if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+            return False
+        if origin.startswith("https://"):
+            return origin == public_url() and self.headers.get("X-Forwarded-Proto") == "https"
+        if any(self.headers.get(name) for name in ("X-Forwarded-Proto", "X-Forwarded-For", "CF-Connecting-IP")):
+            return False
+        host = self.headers.get("Host", "")
+        return (
+            origin == f"http://{host}"
+            and host.partition(":")[0] in ("localhost", "127.0.0.1")
+        )
+
     def do_POST(self):
         path = urlsplit(self.path).path
         if path == "/session":
@@ -313,6 +342,19 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, {}, headers={"Set-Cookie": cookie})
 
         portal = self.server.portal
+        if path == "/api/connections/apple/sign-in":
+            if not self.bearer():
+                return self.send(401, {"error": "Sign in to Gantumoote first."})
+            if not self.apple_sign_in_origin():
+                return self.send(403, {"error": "Open the configured Gantumoote HTTPS address or a local loopback connection."})
+            try:
+                data = self.read_json()
+            except ValueError:
+                return self.send(400, {"error": "Expected a JSON sign-in request."})
+            try:
+                return self.send(200, portal.request_apple_sign_in(data))
+            except ValueError as error:
+                return self.send(400, {"error": str(error)})
         actions = {
             "/api/devices": portal.add,
             "/api/devices/update": portal.toggle,
@@ -322,6 +364,8 @@ class Handler(BaseHTTPRequestHandler):
             "/api/devices/delete": portal.delete,
             "/api/devices/hubble-key": portal.save_hubble_key,
             "/api/connections/hubble": portal.connect,
+            "/api/connections/apple/poll": portal.configure_apple_poll,
+            "/api/connections/apple/fetch": portal.request_apple_fetch,
         }
         if path in actions:
             if not self.bearer():
