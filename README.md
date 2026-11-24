@@ -354,6 +354,8 @@ reception history, exact gaps where packet TSVs exist, and saved Find My observa
 PNG link to download it. Rings mark one plausible Pi advert and crosses mark multiple candidates. Matching
 uses the same tag’s Find My adverts within ±10 seconds of the observation, with status bytes compared where
 available. Download **Advert matches CSV** for report and packet timestamps, offsets, RSSI and temperature.
+The interactive chart opens on recorded activity. Use the zoom buttons or drag horizontally to pan.
+**Full day** restores the whole time axis. Tap a tag in the legend to hide or show its traces.
 Faint guides run through the plot at observation times. Hover, tap, or choose a Find My report
 to inspect candidate adverts and their offsets. The page and its downloads use the same sign-in as Flash history.
 
@@ -370,6 +372,15 @@ gantu-ble --plot-day 2026-11-23 --tags h03 h04 h05 h06
 
 Use the same time bins to compare the share of BLE-active windows with Find My reports. An Apple report is
 an end-to-end observation, so that share measures reporting coverage for the run.
+
+```sh
+/usr/bin/python3 -m dashboard.ble_analysis 2026-11-24 --tags h01 h03 h04 h05 h06 --compare h03 h04 h06
+```
+
+The analysis reports 5-, 15-, and 30-minute coverage, packet cadence, timing candidates, peak reception
+windows, temperature and cadence correlations, and fix accuracy and spread in metres. Use
+`--compare` for tags sharing one setup. Add
+`--lux path/to/recording.lux.tsv` to correlate against timestamped light measurements from that setup.
 
 For a phone with an ambient light sensor exposed to Phyphox, open **Light**, enable remote access,
 and press Start. Use the URL shown by the app while the Pi and phone are on the same local network:
