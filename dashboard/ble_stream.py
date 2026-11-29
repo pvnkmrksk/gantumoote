@@ -100,13 +100,13 @@ def value_text(value, unit, decimals):
 
 
 METRICS = (
-    ("interval", "Interval", "s", 3, 10.0, "33"),
+    ("interval", "Interval", "s", 3, 1.0, "33"),
     ("rssi", "RSSI", "dBm", 0, 15.0, "36"),
     ("temp", "Temp", "°C", 1, 4.0, "35"),
 )
 TICK_WIDTH = 7
 CHART_MARGIN = TICK_WIDTH + 2
-DOTS = "⠁⠂⠄⡀"
+DASHES = "⎺⎻─⎼⎽"
 
 
 @dataclass(frozen=True)
@@ -134,14 +134,11 @@ def metric_scale(values, min_span, name, previous=None):
         if not values or (min(values) >= previous[0] and max(values) <= previous[1]):
             return previous
         values = [*values, *previous]
+    lo, hi = min(values), max(values)
+    padding = max(min_span - (hi - lo), 0.0) / 2
+    lo, hi = lo - padding, hi + padding
     if name == "interval":
-        lo, hi = 0.0, max(min_span, max(values, default=0))
-    elif values:
-        lo, hi = min(values), max(values)
-        padding = max(min_span - (hi - lo), 0.0) / 2
-        lo, hi = lo - padding, hi + padding
-    else:
-        lo, hi = 0.0, min_span
+        return math.floor(lo), math.ceil(hi)
     half_span = (hi - lo) / 2
     magnitude = 10 ** math.floor(math.log10(half_span))
     step = next(magnitude * factor for factor in (1, 2, 2.5, 5, 10) if magnitude * factor >= half_span)
@@ -149,6 +146,8 @@ def metric_scale(values, min_span, name, previous=None):
 
 
 def chart_scale(scales, name, values, min_span):
+    if name == "interval":
+        values = [math.log2(value) for value in values if value > 0]
     if not values:
         return scales.get(name)
     bounds = metric_scale(values, min_span, name, scales.get(name))
@@ -195,21 +194,26 @@ class TerminalScreen:
         self.size, self.rows = size, rows
 
 
-def chart_rows(points, grid, bounds, height):
+def chart_rows(points, grid, bounds, height, *, log2=False):
     if bounds is None:
         return [" " * (TICK_WIDTH + 1) + "│"] * height
+    if log2:
+        points = ((epoch, math.log2(value)) for epoch, value in points if value > 0)
     lo, hi = bounds
-    levels = height * len(DOTS) - 1
+    levels = (height - 1) * len(DASHES)
+    center = len(DASHES) // 2
     canvas = [[" "] * grid.width for _ in range(height)]
     for column, value in enumerate(grid.readings(points)):
         if value is not None:
             level = round(levels * (hi - value) / (hi - lo))
-            row, dot = divmod(max(0, min(levels, level)), len(DOTS))
-            canvas[row][column] = DOTS[dot]
+            row, dash = divmod(center + max(0, min(levels, level)), len(DASHES))
+            canvas[row][column] = DASHES[dash]
     ticks = (hi - (hi - lo) * row / (height - 1) for row in range(height))
     rows = []
     for value, cells in zip(ticks, canvas):
-        label = f"{value:g}"
+        if log2:
+            value = 2.0 ** value
+        label = f"{value:.3g}" if log2 else f"{value:g}"
         if len(label) > TICK_WIDTH:
             label = f"{value:.0e}"
         rows.append(f"{label:>{TICK_WIDTH}} │" + "".join(cells))
@@ -250,7 +254,8 @@ def tag_panel(tag, latest, count, points, scale, grid, width, height):
                 text += detail
         panel.append((text, color))
         if chart_height:
-            panel.extend((row, color) for row in chart_rows(series, grid, scale[name], chart_height))
+            rows = chart_rows(series, grid, scale[name], chart_height, log2=name == "interval")
+            panel.extend((row, color) for row in rows)
     if latest and height - len(panel) >= 2:
         panel.append((f"{NETWORK[latest.network]} raw AD · {len(latest.raw)} B", "2"))
         raw = textwrap.wrap(latest.raw.hex(" ").upper(), width=width, break_long_words=False)

@@ -22,7 +22,7 @@ class TerminalStreamTests(unittest.TestCase):
         epochs = (945.913, 957.417, 974.019, 992.675)
         history = {tag: [ble_stream.Sample("hubble", epoch, 4 + i, -56 + i, 24 + i, b"")
                          for i, epoch in enumerate(epochs)]}
-        marker = re.compile(r"[▁-█⠁⠂⠄⡀]")
+        marker = re.compile(r"[⎺⎻─⎼⎽]")
 
         def signal(now):
             rows = ble_stream.live_rows([tag], history, {tag: 4}, None, 120, now,
@@ -42,7 +42,34 @@ class TerminalStreamTests(unittest.TestCase):
             self.assertEqual(len(set(distances)), 1, f"Uneven horizontal movement {distances}")
             moved |= distances[0] > 0
         self.assertTrue(moved)
-        self.assertTrue(all(dot in "⠁⠂⠄⡀" for _, dot in start), "Each sample must use a single dot")
+
+    def test_interval_axis_spaces_doublings_evenly_and_labels_seconds(self):
+        tag = "Hagalu-002"
+        history = {tag: [ble_stream.Sample("hubble", epoch, gap, -55, 24, b"")
+                         for epoch, gap in ((920, 2), (960, 4), (1000, 8), (1000, 0))]}
+        scales = {}
+
+        def draw(now):
+            rows = ble_stream.live_rows([tag], history, {tag: 4}, None, 120, now,
+                                       os.terminal_size((97, 24)), scales=scales)
+            rows = [CSI.sub("", row) for row in rows]
+            index = next(i for i, row in enumerate(rows) if row.startswith("Interval"))
+            return rows[index:index + 4]
+
+        summary, *rows = draw(1000)
+        self.assertIn("mean 3.50", summary)
+        self.assertEqual([row.split("│")[0].strip() for row in rows], ["8", "4", "2"])
+        positions = [row.split("│")[1].index("─") for row in rows]
+        self.assertEqual(positions[0] - positions[1], positions[1] - positions[2])
+        self.assertEqual([row.count("─") for row in rows], [1, 1, 1])
+        self.assertEqual(scales["interval"], (1, 3))
+
+        history[tag].append(ble_stream.Sample("hubble", 1002, 0.5, -55, 24, b""))
+        draw(1002)
+        self.assertEqual(scales["interval"], (-1, 3))
+        draw(1200)
+        self.assertEqual(scales["interval"], (-1, 3))
+        self.assertIsNone(ble_stream.chart_scale({}, "interval", [0], 1))
 
     def test_light_and_ble_share_time_columns_and_axes_hold_as_samples_expire(self):
         tag = "Hagalu-002"
@@ -51,7 +78,7 @@ class TerminalStreamTests(unittest.TestCase):
         light = Mock()
         light.snapshot.return_value = ("measuring", [(988, "phone", 1000)])
         scales = {}
-        dot = re.compile(r"[⠁⠂⠄⡀]")
+        dash = re.compile(r"[⎺⎻─⎼⎽]")
 
         def draw(now):
             rows = ble_stream.live_rows([tag], history, {tag: 2}, None, 120, now,
@@ -61,7 +88,7 @@ class TerminalStreamTests(unittest.TestCase):
         rows = draw(1000)
         def plot_x(label, height):
             i = next(i for i, row in enumerate(rows) if row.startswith(label))
-            return sorted(match.start() for line in rows[i + 1:i + 1 + height] for match in dot.finditer(line))
+            return sorted(match.start() for line in rows[i + 1:i + 1 + height] for match in dash.finditer(line))
 
         self.assertEqual(plot_x("RSSI", 3)[-1:], plot_x("Phone light", 2))
         self.assertEqual(plot_x("Temp", 3), plot_x("RSSI", 3))
