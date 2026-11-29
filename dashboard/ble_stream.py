@@ -4,6 +4,7 @@
 import argparse
 import csv
 import json
+import math
 import os
 import re
 import shutil
@@ -16,8 +17,9 @@ from collections import deque
 from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime
+from itertools import zip_longest
 from pathlib import Path
-from statistics import median
+from statistics import fmean, median
 
 from . import ble
 from .ble_plot import PlotUpdates, latest_recording, render_recording
@@ -104,84 +106,197 @@ METRICS = (
 )
 
 
-def graph(points, start, now, width, lo, hi):
-    """Render the most recent reading in each shared time bucket."""
-    cells = ["·"] * width
+def graph_rows(points, start, now, width, lo, hi, height):
+    """Render the latest reading in each time bucket on the given y scale."""
+    buckets = [None] * width
     for epoch, value in points:
         if start <= epoch <= now and value is not None:
             column = min(width - 1, int((epoch - start) / (now - start) * width))
-            level = int(max(0, min(7, round(7 * (value - lo) / (hi - lo)))))
-            cells[column] = "▁▂▃▄▅▆▇█"[level]
-    return "".join(cells)
+            buckets[column] = value
+    cells = [["·" if row == height // 2 else " "] * width for row in range(height)]
+    levels = height * 8 - 1
+    for column, value in enumerate(buckets):
+        if value is not None:
+            level = max(0, min(levels, round(levels * (value - lo) / (hi - lo))))
+            cells[height - 1 - level // 8][column] = "▁▂▃▄▅▆▇█"[level % 8]
+    return ["".join(row) for row in cells]
+
+
+def graph(points, start, now, width, lo, hi):
+    return graph_rows(points, start, now, width, lo, hi, 1)[0]
 
 
 def metric_scale(values, min_span, name):
     if name == "interval":
-        return 0.0, max([min_span, *values])
-    if not values:
-        return 0.0, min_span
-    lo, hi = min(values), max(values)
-    padding = max(min_span - (hi - lo), 0.0) / 2
-    return lo - padding, hi + padding
-
-
-def draw(selected, history, received_counts, log_path, window, light_lines=None):
-    now = time.time()
-    start = now - window
-    screen, height = shutil.get_terminal_size((120, 25))
-    side_by_side = screen >= 34 * len(selected)
-    width = (screen - 1 - 3 * (len(selected) - 1)) // len(selected) if side_by_side else max(3, screen - 1)
-    recent = {tag: [sample for sample in history[tag] if sample.epoch >= start] for tag in selected}
-    scale = {}
-    for name, _, _, _, min_span, _ in METRICS:
-        values = [getattr(sample, name) for samples in recent.values() for sample in samples]
-        scale[name] = metric_scale([x for x in values if x is not None], min_span, name)
-
-    columns = []
-    for tag in selected:
-        latest = history[tag][-1] if history[tag] else None
-        lines = [(f"{short_name(tag)}  {tag}", "1")]
-        if latest:
-            observed = datetime.fromtimestamp(latest.epoch).strftime("%H:%M:%S.%f")[:-3]
-            age = max(0, int(now - latest.epoch))
-            lines.append((f"{observed}  {age}s ago  ·  {received_counts[tag]} heard", ""))
-        else:
-            lines.append(("Waiting for a BLE advert", ""))
-        for name, label, unit, decimals, _, color in METRICS:
-            value = getattr(latest, name) if latest else None
-            title = f"{label:<8} {value_text(value, unit, decimals)}"
-            points = [(sample.epoch, getattr(sample, name)) for sample in recent[tag]]
-            intervals = [val for _, val in points if val is not None]
-            if name == "interval" and intervals:
-                title += f"  med {median(intervals):.2f}s"
-            lines.append((title, color))
-            lines.append((graph(points, start, now, width, *scale[name]), color))
-        if latest:
-            lines.append((f"{NETWORK[latest.network]} raw AD · {len(latest.raw)} B", "2"))
-            lines.extend((row, "2") for row in textwrap.wrap(latest.raw.hex(" ").upper(), width=width,
-                                                            break_long_words=False))
-        columns.append(lines)
-
-    def format_cell(cell, pad=None):
-        value, style = cell
-        value = value[:width].ljust(pad) if pad else value[:width]
-        return f"\x1b[{style}m{value}\x1b[0m" if style and "NO_COLOR" not in os.environ else value
-
-    if side_by_side:
-        rows = [" │ ".join(format_cell(column[i] if i < len(column) else ("", ""), width)
-                           for column in columns)
-                for i in range(max(map(len, columns)))]
+        lo, hi = 0.0, max(values, default=min_span)
+        hi = max(hi, min_span)
+    elif values:
+        lo, hi = min(values), max(values)
+        padding = max(min_span - (hi - lo), 0.0) / 2
+        lo, hi = lo - padding, hi + padding
     else:
-        rows = [format_cell(item) for column in columns for item in (*column, ("", ""))]
-    heading = f"GANTU BLE   ·   last {window}s → now   ·   {datetime.fromtimestamp(now):%H:%M:%S}"
-    footer = ["Ctrl-C to stop"]
+        lo, hi = 0.0, min_span
+    half_span = (hi - lo) / 2
+    magnitude = 10 ** math.floor(math.log10(half_span))
+    step = next(magnitude * factor for factor in (1, 2, 2.5, 5, 10) if magnitude * factor >= half_span)
+    return math.floor(lo / step) * step, math.ceil(hi / step) * step
+
+
+class TerminalScreen:
+    """Update changed rows on the alternate screen without moving the scrollback."""
+
+    def __init__(self, out):
+        self.out = out
+        self.size = None
+        self.rows = []
+
+    def __enter__(self):
+        self.out.write("\x1b[?1049h\x1b[?7l\x1b[?25l")
+        self.out.flush()
+        return self
+
+    def __exit__(self, *_):
+        self.out.write("\x1b[?25h\x1b[?7h\x1b[?1049l")
+        self.out.flush()
+
+    def dimensions(self):
+        try:
+            size = os.get_terminal_size(self.out.fileno())
+            if size.columns and size.lines:
+                return size
+        except OSError:
+            pass
+        return shutil.get_terminal_size((120, 25))
+
+    def update(self, rows, size):
+        resized = size != self.size
+        previous = [] if resized else self.rows
+        changes = ["\x1b[2J"] if resized else []
+        for index, (old, new) in enumerate(zip_longest(previous, rows, fillvalue=""), 1):
+            if old != new:
+                changes.append(f"\x1b[{index};1H{new}\x1b[K")
+        if changes:
+            self.out.write("".join(changes))
+            self.out.flush()
+        self.size, self.rows = size, rows
+
+
+def chart_rows(points, start, now, width, bounds, height):
+    lo, hi = bounds
+    if height == 1:
+        left, right = f"{lo:>5g} │", f"│ {hi:<5g}"
+        inner = width - len(left) - len(right)
+        if inner > 0:
+            return [left + graph(points, start, now, inner, lo, hi) + right]
+    else:
+        ticks = [f"{value:g}" for value in (hi, (hi + lo) / 2, lo)]
+        axis = max(5, *map(len, ticks))
+        inner = width - axis - 2
+        if inner > 0:
+            return [f"{tick:>{axis}} │{line}" for tick, line in
+                    zip(ticks, graph_rows(points, start, now, inner, lo, hi, height))]
+    return graph_rows(points, start, now, width, lo, hi, height)
+
+
+def tag_panel(tag, latest, count, points, scale, start, now, width, height):
+    age = f"{max(0, int(now - latest.epoch))}s ago" if latest else "Waiting"
+    if height < 4:
+        values = (value_text(getattr(latest, metric), unit, decimals)
+                  for metric, _, unit, decimals, _, _ in METRICS) if latest else ()
+        return [("  ".join((short_name(tag), age, *values)), "1")]
+
+    label = f"{short_name(tag)}  {tag}"
+    panel = [(label if height >= 5 else f"{short_name(tag)}  ·  {age}  ·  {count} heard", "1")]
+    if height >= 5:
+        when = f"{datetime.fromtimestamp(latest.epoch):%H:%M:%S}  " if latest else ""
+        panel.append((f"{when}{age}  ·  {count} heard", ""))
+    chart_height = 3 if height >= 16 else 1 if height >= 8 else 0
+    for name, title, unit, decimals, _, color in METRICS:
+        shown = value_text(getattr(latest, name) if latest else None, unit, decimals)
+        text = f"{title:<8} {shown}"
+        series = points[name]
+        if series:
+            values = [value for _, value in series]
+            precision = 2 if name == "interval" else 1
+            average = fmean(values)
+            summary = f"  mean {average:.{precision}f}"
+            if len(text) + len(summary) > width:
+                summary = f" μ{average:.{precision}f}"
+            if len(text) + len(summary) <= width:
+                text += summary
+            detail = (f"  med {median(values):.2f}" if name == "interval" else
+                      f"  range {min(values):.{precision}f}–{max(values):.{precision}f}")
+            if len(text) + len(detail) <= width:
+                text += detail
+        panel.append((text, color))
+        if chart_height:
+            panel.extend((row, color) for row in chart_rows(series, start, now, width, scale[name], chart_height))
+    if latest and height - len(panel) >= 2:
+        panel.append((f"{NETWORK[latest.network]} raw AD · {len(latest.raw)} B", "2"))
+        raw = textwrap.wrap(latest.raw.hex(" ").upper(), width=width, break_long_words=False)
+        panel.extend((row, "2") for row in raw[:height - len(panel)])
+    return panel
+
+
+def live_rows(selected, history, received_counts, log_path, window, now, size, light_lines=None):
+    start = now - window
+    # Leave the terminal's last column clear, including during a window resize.
+    width, height = max(0, size.columns - 1), size.lines
+    heading = f"GANTU BLE  ·  last {window}s  ·  {datetime.fromtimestamp(now):%H:%M:%S}"
+    if not width or not height:
+        return []
+    stop = "Ctrl-C to stop"
     if log_path:
-        footer.insert(0, f"Pi log: ~/blelog/{log_path.name}")
-    light = light_lines(start, now, max(3, screen - 1)) if light_lines else []
-    available = max(1, height - 2 - len(footer) - len(light))
-    display = [heading[:screen - 1], "", *rows[:available], *light, *footer]
-    sys.stdout.write("\x1b[H" + "\n".join(line + "\x1b[K" for line in display) + "\x1b[J")
-    sys.stdout.flush()
+        path_label = f"{stop}   ·   Pi log: ~/blelog/{log_path.name}"
+        stop = path_label if len(path_label) <= width else f"{stop}   ·   Recording"
+    footer = [stop] if height >= 8 else []
+    available = max(0, height - 1 - len(footer))
+    max_columns = max(1, (width + 3) // 37)
+    bands = math.ceil(len(selected) / max_columns)
+    light = light_lines(start, now, width) if light_lines else []
+    if light and available < 4 * bands + len(light):
+        light = light[:1] if available > bands else []
+    available -= len(light)
+    if not available:
+        return [heading[:width]]
+    visible = selected[:available * max_columns]
+    hidden = len(selected) - len(visible)
+    if hidden:
+        heading = f"GANTU BLE  ·  +{hidden} tags off screen"
+    bands = math.ceil(len(visible) / max_columns)
+    columns = math.ceil(len(visible) / bands)
+    panel_width = (width - 3 * (columns - 1)) // columns
+    panel_height, separators = divmod(available, bands)
+    panel_height = min(panel_height, 19)
+    points = {}
+    for tag in visible:
+        recent = [sample for sample in history[tag] if start <= sample.epoch <= now]
+        points[tag] = {name: [(sample.epoch, value) for sample in recent
+                             if (value := getattr(sample, name)) is not None]
+                       for name, *_ in METRICS}
+    scale = {name: metric_scale([value for tag in visible for _, value in points[tag][name]], min_span, name)
+             for name, _, _, _, min_span, _ in METRICS}
+    color = "NO_COLOR" not in os.environ
+
+    def format_cell(cell):
+        value, style = cell
+        value = value[:panel_width].ljust(panel_width)
+        return f"\x1b[{style}m{value}\x1b[0m" if color and style else value
+
+    rows = [heading[:width]]
+    for index in range(0, len(visible), columns):
+        band = [tag_panel(tag, history[tag][-1] if history[tag] else None, received_counts[tag],
+                          points[tag], scale, start, now, panel_width, panel_height)
+                for tag in visible[index:index + columns]]
+        rows.extend(" │ ".join(map(format_cell, cells)).rstrip()
+                    for cells in zip_longest(*band, fillvalue=("", "")))
+        # Reserve every band's rows before its first packets arrive.
+        if panel_height >= 4:
+            rows.extend([""] * (panel_height - max(map(len, band))))
+        if index // columns < separators:
+            rows.append("")
+    rows.extend(line[:width] for line in (*light, *footer))
+    return rows
 
 
 def draw_light(feed, start, now, width):
@@ -191,7 +306,7 @@ def draw_light(feed, start, now, width):
     points = [(epoch, lux) for epoch, _, lux in samples if start <= epoch <= now]
     scale = metric_scale([lux for _, lux in points], 100.0, "illuminance")
     title = f"Phone light   {value}   {observed}   ·   {status}"
-    return ["", title[:width], graph(points, start, now, width, *scale)]
+    return [title, *chart_rows(points, start, now, width, scale, 1)]
 
 
 def create_recording(directory, selected):
@@ -260,6 +375,7 @@ def main():
     received_counts = dict.fromkeys(selected, 0)
     previous = {}
     plain = args.record_known or args.plain or not sys.stdout.isatty() or os.environ.get("TERM") == "dumb"
+    screen = TerminalScreen(sys.stdout) if not plain else None
     log_file = log_path = writer = None
     opened_at = None
 
@@ -318,24 +434,24 @@ def main():
             received_counts[tag] += 1
 
     def refresh():
+        size = screen.dimensions()
         render_light = (lambda start, now, width: draw_light(light, start, now, width)) if light else None
-        draw(selected, history, received_counts, log_path, args.window, render_light)
+        rows = live_rows(selected, history, received_counts, log_path, args.window, time.time(), size, render_light)
+        screen.update(rows, size)
 
     if plain:
         watched = "tags matched by the Pi’s local keys" if args.record_known else ", ".join(selected)
         print(f"Watching {watched}", file=sys.stderr)
-    if not plain:
-        sys.stdout.write("\x1b[?25l")
     try:
-        with plots, light if light else nullcontext():
+        with screen or nullcontext(), plots, light or nullcontext():
             tick = maintain_recording if args.record_known else (None if plain else refresh)
-            ble.scan(args.adapter, packet, on_tick=tick, refresh_seconds=10 if args.record_known else 1)
+            ble.scan(args.adapter, packet, on_tick=tick, refresh_seconds=10 if args.record_known else 0.25)
     finally:
         if log_file is not None:
             log_file.close()
-        if not plain:
-            print("\x1b[?25h" + (f"\nSaved on the Pi at {log_path}" if log_path else ""))
-            if log_path and log_path.with_suffix(".png").is_file():
+        if not plain and log_path:
+            print(f"Saved on the Pi at {log_path}")
+            if log_path.with_suffix(".png").is_file():
                 print(f"Plot: {log_path.with_suffix('.png')}")
             if light_path:
                 print(f"Phone log: {light_path}")
