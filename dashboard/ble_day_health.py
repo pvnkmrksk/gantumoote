@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import diagnostics
 from .ble_day import day_bounds, day_plot_path, findmy_sources
+from .ble_plot import day_plot_colors
 from .ble_stream import resolve, short_name
 from .settings import DATA, write_private
 
@@ -76,7 +77,7 @@ def saved_report_times(root, start, end, selected):
     return saved
 
 
-def render_diagnostics(day, selected=(), root=DATA, folder=None):
+def render_diagnostics(day, selected=(), root=DATA, folder=None, *, appearance="street"):
     from matplotlib import dates
     from matplotlib.figure import Figure
     from matplotlib.lines import Line2D
@@ -106,10 +107,11 @@ def render_diagnostics(day, selected=(), root=DATA, folder=None):
     lanes.extend(f"Find My · {short_name(tag)}" for tag in selected)
     if not selected:
         lanes.append("Find My")
-    fig = Figure(figsize=(13, 2.4 + .32 * len(lanes)))
+    paper, ink, muted, grid, shade, _ = day_plot_colors(appearance)
+    fig = Figure(figsize=(13, 2.4 + .32 * len(lanes)), facecolor=paper)
     ax = fig.subplots()
     fig.subplots_adjust(left=.125, right=.965, top=.79, bottom=.31)
-    ink, muted, grid = "#192638", "#46566D", "#E1E6EC"
+    ax.set_facecolor(paper)
     fig.text(.125, .94, "Recorder and polling diagnostics", color=ink, size=17, weight="bold", va="top")
     fig.text(.125, .842, f"{start:%d %b %Y}  ·  through {end:%H:%M} {end:%Z}",
              color=muted, size=9)
@@ -126,7 +128,7 @@ def render_diagnostics(day, selected=(), root=DATA, folder=None):
             ax.scatter(sorted(times), [lane] * len(times), marker=marker, s=29 if marker in "|x" else 14,
                        color=color, linewidths=1.1, zorder=4)
     if end < day_end:
-        ax.axvspan(end, day_end, color="#F1F4F7", zorder=0)
+        ax.axvspan(end, day_end, color=shade, zorder=0)
     ax.set_xlim(start, day_end)
     ax.set_yticks(range(len(lanes)), lanes, color=muted)
     ax.set_ylim(len(lanes) - .4, -.6)
@@ -147,7 +149,7 @@ def render_diagnostics(day, selected=(), root=DATA, folder=None):
                frameon=False, fontsize=8.5, borderaxespad=0)
     fig.text(.125, .034, "Blank portions have no recorded heartbeat, running interval, or poll event.",
              color=muted, size=8.5)
-    path = day_plot_path(folder, day, selected, diagnostics=True)
+    path = day_plot_path(folder, day, selected, diagnostics=True, appearance=appearance)
     with BytesIO() as image:
         fig.savefig(image, format="png", dpi=160, backend="agg")
         write_private(path, image.getvalue())

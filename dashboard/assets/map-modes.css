@@ -1,0 +1,137 @@
+/* The two modes share layout. Only materials, typography and colours change. */
+.map-mode-picker {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    gap: 2px;
+    padding: 3px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface);
+}
+.map-buttons { flex-wrap: wrap; }
+.map-actions { display: flex; flex: 0 0 auto; gap: 6px; }
+html[data-mode] .map-view .map-mode-picker button {
+    min-height: 31px;
+    padding: 4px 9px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted);
+    box-shadow: none;
+    backdrop-filter: none;
+    font-size: 12px;
+    font-weight: 650;
+    white-space: nowrap;
+}
+html[data-mode] .map-view .map-mode-picker button[aria-pressed="true"] {
+    background: var(--action-bg);
+    color: var(--action-ink);
+    border-color: var(--line);
+}
+.map-mode-picker[aria-busy="true"] button[data-map-mode="street"] { opacity: .65; }
+html[data-mode] .map-view .playback .play-button {
+    background: var(--action-bg);
+    color: var(--action-ink);
+    border-color: var(--line);
+}
+html[data-mode] .map-view #timeline { accent-color: var(--accent); }
+@media (max-width: 760px) {
+    .map-actions > button { min-width: 40px; padding-inline: 8px; }
+}
+
+html[data-mode="watercolor"] {
+    color-scheme: light;
+    --surface: #f9f4e9;
+    --raised: #eee5d6;
+    --line: #d8caba;
+    --ink: #342f42;
+    --muted: #665b62;
+    --action-ink: #443e62;
+    --action-bg: #eae4ef;
+    --accent: #665783;
+    --accent-soft: #6657831b;
+    --accent-border: #6657834a;
+    --focus: #665783;
+    --link: #54466f;
+    --live: #375f54;
+    --glass: #fcf7ecf7;
+    --glass-line: #dfd1bd;
+    --glass-shadow: 0 2px 10px #51433219;
+    --blur: none;
+    --water-paper: radial-gradient(ellipse at 14% 4%, #dba48518, transparent 54%),
+                   radial-gradient(ellipse at 94% 98%, #8495ba17, transparent 56%);
+}
+html[data-mode="watercolor"] .map-view :is(header, aside, .observation-card, .timeline-card) {
+    background: var(--water-paper), var(--glass);
+}
+html[data-mode="watercolor"] .map-view :is(.observation-time, .observation-label, .tracker-name) {
+    color: var(--ink);
+}
+html[data-mode="watercolor"] .map-view .observation-time {
+    font-family: Georgia, "Times New Roman", serif;
+}
+html[data-mode="watercolor"] .histogram div {
+    border-radius: 2px 5px 2px 2px;
+    opacity: .84;
+}
+html[data-mode="watercolor"] .map-view .tracker-map-pin {
+    background: #fbf5e9;
+    border-color: #cdbcae;
+}
+html[data-mode="watercolor"] body:not(.map-view) {
+    color: var(--ink);
+    background: var(--water-paper), #f6efe1;
+}
+html[data-mode="watercolor"] :is(.day-chart, .day-controls input, .day-controls button, table) {
+    background: #fcf8ee;
+}
+html[data-mode="watercolor"] thead { background: #eee5d6; }
+html[data-mode="watercolor"] .day-chart { background: var(--water-paper), #fcf8ee; }
+html[data-mode="watercolor"] body:not(.map-view) h1 {
+    font-family: Georgia, "Times New Roman", serif;
+    font-weight: 650;
+}
+
+html[data-mode="street"] {
+    --line: #d6dde3;
+    --surface: #ffffff;
+    --raised: #edf1f4;
+    --ink: #1d2b38;
+    --muted: #50606e;
+    --action-ink: #174566;
+    --action-bg: #e9f0f5;
+    --accent: #28638a;
+    --accent-soft: #28638a17;
+    --accent-border: #28638a4a;
+    --focus: #28638a;
+    --glass: #ffffff;
+    --glass-line: #d6dde3;
+    --glass-shadow: 0 2px 7px #18304717;
+    --radius: 10px;
+    --blur: none;
+}
+html[data-mode="street"][data-theme="dark"] {
+    --line: #3c4650;
+    --surface: #202831;
+    --raised: #293642;
+    --ink: #edf2f7;
+    --muted: #aab8c8;
+    --action-ink: #c8e1f2;
+    --action-bg: #294155;
+    --accent: #82b6d6;
+    --accent-soft: #82b6d61c;
+    --accent-border: #82b6d64a;
+    --focus: #94c6e4;
+    --glass: #202831;
+    --glass-line: #3c4650;
+    --glass-shadow: 0 2px 8px #111b2466;
+}
+html[data-mode="street"] .map-view :is(.observation-card, .map-buttons button, dialog) {
+    border-radius: 9px;
+}
+html[data-mode="street"] .map-view .brand-icon {
+    background: #294861;
+    box-shadow: none;
+}
+html[data-mode="street"] .map-view .histogram div { border-radius: 1px; }

@@ -20,6 +20,13 @@ RECORDING_NAME = re.compile(r"((?:[hi][0-9]+-)+|known-)([0-9]{8}_[0-9]{6})(?:-[^
 REFRESH_SECONDS = 30
 SMOOTH_RADIUS = 4
 COLORS = ("#1168AB", "#AF4B08", "#8B409E", "#1D7859", "#A63559", "#57662A")
+WATERCOLOR_COLORS = ("#544970", "#a5594d", "#7d4f7e", "#437369", "#914865", "#78663a")
+
+
+def day_plot_colors(appearance):
+    if appearance == "watercolor":
+        return "#fcf8ee", "#342f42", "#665b62", "#e3d8c7", "#eee3d1", WATERCOLOR_COLORS
+    return "#ffffff", "#192638", "#46566D", "#E1E6EC", "#F1F4F7", COLORS
 
 
 def rows(path, *columns):

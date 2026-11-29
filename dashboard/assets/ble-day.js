@@ -16,6 +16,7 @@ const METRICS = [
     {key: "temp", title: "Temperature", unit: "°C", step: 0.5},
 ];
 const MIN_SPAN = 30000;
+const WATERCOLOR_COLORS = ["#544970", "#a5594d", "#7d4f7e", "#437369", "#914865", "#78663a"];
 const DARK_COLORS = ["#7ec5ff", "#ffae75", "#d9a2ef", "#64d7aa", "#f38eae", "#d5d786"];
 const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 const isoTime = value => value.slice(11).match(/^[\d:.]+/)?.[0] || value;
@@ -53,6 +54,7 @@ function drawDay(root, data) {
     const select = inspector.querySelector("select");
     const result = inspector.querySelector(".day-report-result");
     const dark = matchMedia("(prefers-color-scheme: dark)");
+    const painted = document.documentElement.dataset.mode === "watercolor";
     const start = Date.parse(data.start), end = Date.parse(data.end), through = Date.parse(data.through);
     const daySpan = end - start;
     const midnight = Date.parse(data.start.slice(0, 10) + "T00:00:00Z");
@@ -80,8 +82,13 @@ function drawDay(root, data) {
     const activityLeft = clamp((first + last - activitySpan) / 2, start, end - activitySpan);
     let left = activityLeft, span = activitySpan, pinned = null, hovered = null;
     let size, pending, drag;
-    const color = track => dark.matches ? DARK_COLORS[data.series.indexOf(track) % DARK_COLORS.length] : track.color;
-    const theme = () => dark.matches
+    const color = track => {
+        const colors = painted ? WATERCOLOR_COLORS : dark.matches ? DARK_COLORS : null;
+        return colors ? colors[data.series.indexOf(track) % colors.length] : track.color;
+    };
+    const theme = () => painted
+        ? {ink: "#342f42", muted: "#665b62", grid: "#e3d8c7", shade: "#eee3d1", guide: "#856d82"}
+        : dark.matches
         ? {ink: "#edf2f7", muted: "#a9bbcc", grid: "#344454", shade: "#283745", guide: "#86a2b9"}
         : {ink: "#192638", muted: "#45576b", grid: "#e1e8ee", shade: "#f0f3f6", guide: "#516e84"};
 
@@ -276,13 +283,24 @@ function drawDay(root, data) {
             tracks.forEach((track, i) => {
                 const ink = color(track);
                 if (metric.key === "hits") {
-                    for (const [at, n] of samples[i]) line(x(at), y(n), x(at + 300000), y(n), ink, 1.65);
+                    for (const [at, n] of samples[i]) {
+                        if (painted) {
+                            context.globalAlpha = .17;
+                            line(x(at), y(n), x(at + 300000), y(n), ink, 5);
+                            context.globalAlpha = 1;
+                        }
+                        line(x(at), y(n), x(at + 300000), y(n), ink, 1.65);
+                    }
                 } else {
                     context.globalAlpha = .55;
                     context.fillStyle = ink;
                     for (const [at, n] of samples[i]) {
                         const px = x(at), py = y(scale.transform(n));
-                        context.fillRect(px - 1, py - 1, 2, 2);
+                        if (painted) {
+                            context.beginPath();
+                            context.arc(px, py, 1.35, 0, Math.PI * 2);
+                            context.fill();
+                        } else context.fillRect(px - 1, py - 1, 2, 2);
                     }
                     context.globalAlpha = 1;
                     for (const segment of track[metric.key + "Trend"] || []) {

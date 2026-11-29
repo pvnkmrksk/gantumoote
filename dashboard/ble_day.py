@@ -13,7 +13,7 @@ from io import BytesIO, StringIO
 from pathlib import Path
 
 from .ble import reception_history
-from .ble_plot import COLORS, RECORDING_NAME, draw_smooth, draw_trace, read_packets, smooth_segments
+from .ble_plot import COLORS, RECORDING_NAME, day_plot_colors, draw_smooth, draw_trace, read_packets, smooth_segments
 from .ble_stream import inventory, resolve, short_name
 from .flash import TAG
 from .settings import DATA, REGISTRY, write_private
@@ -224,13 +224,15 @@ def draw_candidates(ax, points, color, *, ambiguous=False):
         ax.scatter(times, values, marker="o", s=18, facecolors="none", edgecolors=color, linewidths=.9, zorder=6)
 
 
-def day_plot_path(folder, day, selected=(), *, diagnostics=False):
+def day_plot_path(folder, day, selected=(), *, diagnostics=False, appearance="street"):
     names = "-".join(short_name(tag) for tag in selected) or "all"
     suffix = "diagnostics" if diagnostics else "day"
+    if appearance == "watercolor":
+        suffix += "-watercolor"
     return folder / f"{names}-{day.isoformat()}-{suffix}.png"
 
 
-def render_day(day, selected=(), root=DATA, folder=None):
+def render_day(day, selected=(), root=DATA, folder=None, *, appearance="street"):
     from matplotlib import dates, ticker
     from matplotlib.figure import Figure
 
@@ -244,12 +246,12 @@ def render_day(day, selected=(), root=DATA, folder=None):
     packets, continuous = detailed_packets(folder, start - MATCH_WINDOW, end + MATCH_WINDOW, tags)
     exact = {tag: packet_gaps(packets[tag], start, end) for tag in tags}
     metadata = inventory(root)
-    fig = Figure(figsize=(13, 9.5 + .16 * max(0, len(tags) - 4)))
+    paper, ink, muted, grid, shade, colors = day_plot_colors(appearance)
+    fig = Figure(figsize=(13, 9.5 + .16 * max(0, len(tags) - 4)), facecolor=paper)
     hits, gaps, strength, temp, findmy = axes = fig.subplots(
         5, 1, sharex=True, gridspec_kw={"height_ratios": [1.4, 1.15, 1.3, 1.2, 1 + .21 * max(0, len(tags) - 4)]}
     )
     fig.subplots_adjust(**DAY_AXES, hspace=.56)
-    ink, muted, grid = "#192638", "#46566D", "#E1E6EC"
     fig.text(.125, .958, "BLE and Find My across the day", color=ink, size=24, weight="bold", va="top")
     fig.text(.125, .908, f"{start:%d %b %Y}  ·  through {end:%H:%M} {end:%Z}  ·  Pi reception history",
              color=muted, size=11)
@@ -260,6 +262,7 @@ def render_day(day, selected=(), root=DATA, folder=None):
             ("Local BLE receptions", "Packet-by-packet reception gaps", "Signal strength",
              "Decoded temperature", "Find My observations"),
             ("per 5 min", "Seconds", "dBm", "°C", "")):
+        ax.set_facecolor(paper)
         ax.set_title(title, loc="left", fontsize=11, color=ink, weight="bold", pad=6)
         ax.set_ylabel(unit, color=muted)
         ax.set_axisbelow(True)
@@ -292,10 +295,13 @@ def render_day(day, selected=(), root=DATA, folder=None):
     findmy.set_ylim(max(1, len(tags)) - .45, -.55)
     findmy.spines["left"].set_visible(False)
     for lane, tag in enumerate(tags):
-        color = COLORS[lane % len(COLORS)]
+        color = colors[lane % len(colors)]
         counts = minute_counts(local[tag], start)
         if counts:
-            hits.step(bins, [counts[i] for i in range(len(bins))], where="post", color=color, lw=1.65)
+            levels = [counts[i] for i in range(len(bins))]
+            if appearance == "watercolor":
+                hits.fill_between(bins, levels, step="post", color=color, alpha=.10)
+            hits.step(bins, levels, where="post", color=color, lw=1.65)
         draw_trace(gaps, sorted(exact[tag]), color)
         rssi, temps = minute_traces(local[tag], metadata.get(tag, {}))
         for ax, points in ((strength, rssi), (temp, temps)):
@@ -319,7 +325,7 @@ def render_day(day, selected=(), root=DATA, folder=None):
         else:
             findmy.text(.013, lane, "No Find My observations", va="center", color=muted, size=9,
                         transform=findmy.get_yaxis_transform(),
-                        bbox={"facecolor": "white", "edgecolor": "none", "pad": 1.5})
+                        bbox={"facecolor": paper, "edgecolor": "none", "pad": 1.5})
     guides = sorted({when for tag in tags for when in reports[tag]})
     for ax in axes:
         if guides:
@@ -327,7 +333,7 @@ def render_day(day, selected=(), root=DATA, folder=None):
                       color=muted, linewidth=.65, alpha=.16, zorder=2)
     if end < day_end:
         for ax in axes:
-            ax.axvspan(end, day_end, color="#F1F4F7", zorder=0)
+            ax.axvspan(end, day_end, color=shade, zorder=0)
     findmy.set_xlim(start, day_end)
     findmy.xaxis.set_major_locator(dates.AutoDateLocator(tz=start.tzinfo, minticks=5, maxticks=13))
     findmy.xaxis.set_major_formatter(dates.DateFormatter("%H:%M", tz=start.tzinfo))
@@ -336,7 +342,7 @@ def render_day(day, selected=(), root=DATA, folder=None):
     fig.text(.125, .024, "Candidates are within ±10 s for the same tag. Status bytes must agree when both are available.",
              color=muted, size=8.5)
 
-    path = day_plot_path(folder, day, selected)
+    path = day_plot_path(folder, day, selected, appearance=appearance)
     with BytesIO() as image:
         fig.savefig(image, format="png", dpi=160, backend="agg")
         write_private(path, image.getvalue())

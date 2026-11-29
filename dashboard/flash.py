@@ -168,7 +168,7 @@ def row(root, tag, entry, planned, seen, files):
             f'<td>{program}</td><td>{last}</td><td>{files_html}</td></tr>')
 
 
-def page(root):
+def page(root, *, appearance="watercolor"):
     ledger = records(root)
     plan = read_json(root / "flash-plan.json", {})
     live = read_json(root / "ble-live.json", {})
@@ -201,8 +201,9 @@ def page(root):
              f"<tbody>{rows}</tbody></table></div>") if rows else "<p>No tags are recorded on this host yet.</p>"
     archives = ("<section><h2>Saved BLE captures</h2><ul>" + "".join(capture_rows) + "</ul></section>") if captures else ""
     return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Flash history · Gantumoote</title><link rel="stylesheet" href="/assets/flash.css"></head>
+<html lang="en" data-mode="{appearance}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flash history · Gantumoote</title><link rel="stylesheet" href="/assets/flash.css">
+<link rel="stylesheet" href="/assets/map-modes.css"></head>
 <body><main><nav aria-label="Dashboard"><a href="/">← Gantumoote</a> <a href="/flash">Refresh</a></nav>
 <h1>Flash history</h1>
 <p class="status {'active' if active else ''}">{'Pi BLE monitor active' if active else 'Pi BLE monitor unavailable'}

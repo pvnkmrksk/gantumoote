@@ -1,20 +1,21 @@
 (()=>{'use strict';
-const $=id=>document.getElementById(id),boot=window.WALK_BOOT,T=window.WalkTrajectory;let archive=boot.history;
+const $=id=>document.getElementById(id),boot=window.WALK_BOOT,T=window.WalkTrajectory,mapView=window.GantuMapView;let archive=boot.history;
 $('deviceName').textContent=archive.tag;document.title=archive.tag+' · Live map';
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
 const systemTheme=window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';
-const defaults={window:'all',from:'',to:'',accuracy:'all',gap:30,theme:systemTheme,smooth:false,median:5,points:true,route:true,circle:true,follow:true,lo:0,hi:1000,speed:1,at:''};
+const defaults={window:'all',from:'',to:'',accuracy:'all',gap:30,theme:systemTheme,mode:mapView.saved(),smooth:false,median:5,points:true,route:true,circle:true,follow:true,lo:0,hi:1000,speed:1,at:''};
 const params=new URLSearchParams(location.hash.slice(1));
 const selectedDevice=()=>params.get('device')||boot.history.device_id;let saved={};try{saved=JSON.parse(localStorage.getItem('walk-view-v2')||'{}')}catch(_){}
 const hasViewParams=[...Object.keys(defaults),'c','z'].some(k=>params.has(k));
 const source=hasViewParams?Object.fromEntries(params):{...saved,...Object.fromEntries(params)};
 let access=boot.access;if(params.has('access')){params.delete('access');history.replaceState(null,'','#'+params.toString())}let state={...defaults};
-for(const k of ['window','from','to','accuracy','at','theme'])if(source[k]!==undefined)state[k]=String(source[k]);
+for(const k of ['window','from','to','accuracy','at','theme','mode'])if(source[k]!==undefined)state[k]=String(source[k]);
 for(const k of ['route','circle','follow','smooth','points'])if(source[k]!==undefined)state[k]=source[k]===true||source[k]==='1'||source[k]==='true';
 for(const [k,min,max]of [['lo',0,999],['hi',1,1000],['gap',5,60],['speed',.5,4],['median',3,7]])if(Number.isFinite(Number(source[k])))state[k]=clamp(Number(source[k]),min,max);
 if(!['15','60','180','today','all','custom'].includes(state.window))state.window='all';
 if(!['all','50','100','250','1000'].includes(state.accuracy))state.accuracy='all';
 if(!['dark','light'].includes(state.theme))state.theme=systemTheme;
+if(!mapView.modes.includes(state.mode))state.mode=mapView.saved();
 if(![3,5,7].includes(state.median))state.median=5;
 if(state.lo>=state.hi){state.lo=0;state.hi=1000}
 for(const k of ['from','to'])if(state[k]&&!Number.isFinite(Date.parse(state[k])))state[k]='';
@@ -29,38 +30,93 @@ const ago=t=>{const minutes=Math.max(0,Math.floor((Date.now()-Date.parse(t))/600
 function localInput(t){if(!t)return '';const d=new Date(t);return new Date(d-d.getTimezoneOffset()*60000).toISOString().slice(0,16)}
 function identify(r){let h=2166136261;for(const c of `${r.timestamp}|${r.latitude}|${r.longitude}|${r.accuracy_m}`)h=Math.imul(h^c.charCodeAt(0),16777619);return (h>>>0).toString(36)}
 function normalize(){archive.reports=archive.reports.map(r=>({...r,id:identify(r),time:Date.parse(r.timestamp)})).sort((a,b)=>a.time-b.time)}normalize();
-// Watercolor is the same basemap in both dashboard themes.
-const palette = () => 'magma_r';
-const basemap = {
-    version: 8,
-    sources: {
-        watercolor: {
-            type: 'raster',
-            tiles: [location.origin + '/map/watercolor/{z}/{x}/{y}.jpg'],
-            tileSize: 256,
-            maxzoom: 16,
-            attribution: 'Map tiles by <a href="https://stamen.com/">Stamen Design</a> ' +
-                '(<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>), ' +
-                'archived by <a href="https://watercolormaps.collection.cooperhewitt.org/">Cooper Hewitt</a>. ' +
-                'Data by <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> ' +
-                '(<a href="https://creativecommons.org/licenses/by-sa/2.0/">CC BY-SA</a>).',
-        },
-    },
-    layers: [
-        {id: 'watercolor-paper', type: 'background', paint: {'background-color': '#f1eddf'}},
-        {id: 'watercolor', type: 'raster', source: 'watercolor'},
-    ],
-};
+mapView.addPalettes(T.palettes);
+const palette=()=>state.mode==='watercolor'?'watercolor':state.theme==='dark'?'streetDark':'streetLight';
 const uiColor=t=>T.color(.2+.8*t,palette());
-function applyTheme(){document.documentElement.dataset.theme=state.theme;const color='#ed8129';document.documentElement.style.setProperty('--accent',color);document.documentElement.style.setProperty('--accent-soft',color+'1c');document.documentElement.style.setProperty('--accent-border',color+'4a');document.querySelector('meta[name="theme-color"]').content=state.theme==='dark'?'#141119':'#ffffff'}
+function applyAppearance() {
+    const root = document.documentElement;
+    root.dataset.mode = state.mode;
+    root.dataset.theme = state.mode === 'watercolor' ? 'light' : state.theme;
+    document.querySelector('meta[name="theme-color"]').content =
+        state.mode === 'watercolor' ? '#f6efe1' : state.theme === 'dark' ? '#202831' : '#ffffff';
+    mapView.remember(state.mode);
+}
+function syncMapMode() {
+    for (const button of $('mapModePicker').querySelectorAll('button')) {
+        button.setAttribute('aria-pressed', String(button.dataset.mapMode === state.mode));
+    }
+}
 function ageProgress(r){return T.progress(r.time,visible[0]?.time||0,visible.at(-1)?.time||0)}
 function updateLegend(){const table=T.palettes[palette()];const stops=table.filter((c,i)=>i%16===0);stops.push(table[255]);$('ageGradient').style.background='linear-gradient(90deg,'+stops.join(',')+')';$('ageLegend').dataset.palette=palette();$('ageLegend').dataset.oldestColor=table[0];$('ageLegend').dataset.newestColor=table[255];$('ageLegend').title=visible.length?`${fullDate(visible[0].timestamp)} → ${fullDate(visible.at(-1).timestamp)}`:'Oldest → newest in the visible time range'}
-applyTheme();
+applyAppearance();
+syncMapMode();
 const last=archive.reports.at(-1),initial=camera||(last?[last.longitude,last.latitude]:[0,20]);if(!camera&&!last&&!Number.isFinite(Number(source.z)))zoom=1.5;
 function closeSidebar(){$('sidebar').classList.remove('open');$('scrim').classList.remove('open')}$('settingsButton').onclick=()=>{$('sidebar').classList.toggle('open');$('scrim').classList.toggle('open')};$('closeSidebar').onclick=$('scrim').onclick=closeSidebar;
-let map;try{map=new maplibregl.Map({container:'map',style:basemap,center:initial,zoom,attributionControl:{compact:true},pitch:0,bearing:0});map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right');map.dragRotate.disable();map.touchZoomRotate.disableRotation()}catch(e){$('mapError').hidden=false;$('mapError').textContent='This browser could not start the map. Try Safari or Chrome with graphics acceleration enabled.';return}
+let map;try{map=new maplibregl.Map({container:'map',style:mapView.watercolor,center:initial,zoom,attributionControl:{compact:true},pitch:0,bearing:0});map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right');map.dragRotate.disable();map.touchZoomRotate.disableRotation()}catch(e){$('mapError').hidden=false;$('mapError').textContent='This browser could not start the map. Try Safari or Chrome with graphics acceleration enabled.';return}
 map.on('error',e=>{if(!mapReady){$('mapError').hidden=false;$('mapError').textContent='Loading map… If it stays blank, check your connection.'}});
-map.on('style.load',()=>{applyPadding(false);mapReady=true;$('map').dataset.ready='true';$('mapError').hidden=true;installLayers();drawMap();if(pendingCamera==='fit')fit();else if(pendingCamera==='pan'&&visible[selected])pan(visible[selected]);else if(!camera&&!params.has('c'))fit(false);pendingCamera=null;camera=[map.getCenter().lng,map.getCenter().lat]});
+let firstStyle = true;
+let mapMode = 'watercolor';
+let modeRequest = 0;
+map.on('style.load', () => {
+    if (firstStyle) applyPadding(false);
+    mapReady = true;
+    $('map').dataset.ready = 'true';
+    $('map').dataset.mode = mapMode;
+    $('mapError').hidden = true;
+    installLayers();
+    drawMap();
+    if (pendingCamera === 'fit') fit();
+    else if (pendingCamera === 'pan' && visible[selected]) pan(visible[selected]);
+    else if (firstStyle && !camera && !params.has('c')) fit(false);
+    pendingCamera = null;
+    firstStyle = false;
+    camera = [map.getCenter().lng, map.getCenter().lat];
+    save();
+});
+async function chooseMapMode(mode) {
+    if (!mapView.modes.includes(mode)) return;
+    const request = ++modeRequest;
+    const picker = $('mapModePicker');
+    picker.setAttribute('aria-busy', String(mode === 'street' && mode !== mapMode));
+    let style;
+    try {
+        if (mode !== mapMode) style = mode === 'street' ? await mapView.street(state.theme) : mapView.watercolor;
+    } catch (_) {
+        if (request === modeRequest) {
+            picker.setAttribute('aria-busy', 'false');
+            if (state.mode !== mapMode) {
+                state.mode = mapMode;
+                applyAppearance();
+                syncMapMode();
+                drawMap();
+                save();
+            }
+            toast('Street map could not load. Try again.');
+        }
+        return;
+    }
+    if (request !== modeRequest) return;
+    picker.setAttribute('aria-busy', 'false');
+    state.mode = mode;
+    if (style) {
+        mapMode = mode;
+        mapReady = false;
+        $('map').dataset.ready = 'false';
+        hideTip();
+        map.setStyle(style, {diff: false});
+    }
+    applyAppearance();
+    syncMapMode();
+    drawMap();
+    drawHistogram(bounds());
+    renderHistory();
+    save();
+}
+$('mapModePicker').onclick = event => {
+    const button = event.target.closest('[data-map-mode]');
+    if (button) chooseMapMode(button.dataset.mapMode);
+};
+if (state.mode === 'street') document.addEventListener('DOMContentLoaded', () => chooseMapMode('street'), {once:true});
 map.on('moveend',save);
 // The controls can move over the map while the camera keeps its place.
 const immersive=()=>document.body.classList.contains('immersive');
@@ -80,15 +136,53 @@ function tempText(r){return r&&r.temp_c!=null?r.temp_c.toFixed(1)+' °C':''}
 let hoverTip=null;
 function showTip(e){const f=e.features?.[0];const r=f&&visible.find(x=>x.id===f.properties.id);if(!r)return hideTip();const box=document.createElement('div');box.className='tip-body';if(r.temp_c!=null){const t=document.createElement('strong');t.textContent=tempText(r);box.append(t)}const m=document.createElement('span');m.textContent=`${clock(r.timestamp)} · ±${r.accuracy_m} m`;box.append(m);hoverTip??=new maplibregl.Popup({closeButton:false,closeOnClick:false,offset:12,className:'hover-tip',maxWidth:'none'});hoverTip.setLngLat(f.geometry.coordinates).setDOMContent(box).addTo(map)}
 function hideTip(){hoverTip?.remove()}
-function installLayers(){if(map.getSource('walk-points'))return;map.addSource('walk-points',{type:'geojson',data:fc([])});map.addSource('walk-route',{type:'geojson',data:fc([])});map.addSource('walk-accuracy',{type:'geojson',data:fc([])});map.addLayer({id:'walk-accuracy-fill',type:'fill',source:'walk-accuracy',paint:{'fill-color':['get','color'],'fill-opacity':.07}});map.addLayer({id:'walk-accuracy-line',type:'line',source:'walk-accuracy',paint:{'line-color':['get','color'],'line-width':1,'line-opacity':.45}});map.addLayer({id:'walk-route-line',type:'line',source:'walk-route',layout:{'line-join':'round','line-cap':'round'},paint:{'line-color':['get','color'],'line-width':3,'line-opacity':.85}});map.addSource('walk-latest',{type:'geojson',data:fc([])});map.addLayer({id:'walk-latest-halo',type:'circle',source:'walk-latest',paint:{'circle-radius':16,'circle-color':['get','color'],'circle-opacity':.24,'circle-blur':.4}});map.addLayer({id:'walk-dots',type:'circle',source:'walk-points',paint:{'circle-radius':5,'circle-color':['get','color'],'circle-stroke-color':'#817189','circle-stroke-width':1}});if(!mapInteractionsInstalled){map.on('click','walk-dots',e=>{const id=e.features?.[0]?.properties?.id;const i=visible.findIndex(r=>r.id===id);if(i>=0){state.follow=false;select(i,true)}});map.on('mouseenter','walk-dots',()=>map.getCanvas().style.cursor='pointer');map.on('mousemove','walk-dots',showTip);map.on('mouseleave','walk-dots',()=>{map.getCanvas().style.cursor='';hideTip()});mapInteractionsInstalled=true}}
+function installLayers() {
+    if (map.getSource('walk-points')) return;
+    const painted = mapMode === 'watercolor';
+    for (const id of ['walk-points', 'walk-route', 'walk-accuracy', 'walk-latest']) {
+        map.addSource(id, {type:'geojson', data:fc([])});
+    }
+    map.addLayer({id:'walk-accuracy-fill', type:'fill', source:'walk-accuracy',
+        paint:{'fill-color':['get','color'], 'fill-opacity':['get','opacity']}});
+    map.addLayer({id:'walk-accuracy-line', type:'line', source:'walk-accuracy',
+        filter:['==',['get','edge'],true],
+        paint:{'line-color':['get','color'], 'line-width':painted ? .8 : 1.2, 'line-opacity':painted ? .58 : .72}});
+    const routeLayout = {'line-join':'round', 'line-cap':'round'};
+    if (painted) {
+        map.addLayer({id:'walk-route-wash', type:'line', source:'walk-route', layout:routeLayout,
+            paint:{'line-color':['get','color'], 'line-width':8, 'line-opacity':.14, 'line-blur':2.8}});
+    }
+    map.addLayer({id:'walk-route-line', type:'line', source:'walk-route', layout:routeLayout,
+        paint:{'line-color':['get','color'], 'line-width':painted ? 2.15 : 2.6, 'line-opacity':.89,
+             ...(painted ? {'line-dasharray':[1.25, 2.25]} : {})}});
+    map.addLayer({id:'walk-latest-halo', type:'circle', source:'walk-latest',
+        paint:{'circle-radius':painted ? 17 : 11, 'circle-color':['get','color'],
+            'circle-opacity':painted ? .25 : .18, 'circle-blur':painted ? .72 : .30}});
+    if (painted) {
+        map.addLayer({id:'walk-point-wash', type:'circle', source:'walk-points',
+            paint:{'circle-radius':9, 'circle-color':['get','color'], 'circle-opacity':.27, 'circle-blur':.78}});
+        map.addImage('walk-footprint', mapView.footprint(), {pixelRatio:2});
+        map.addLayer({id:'walk-footprints', type:'symbol', source:'walk-points',
+            layout:{'icon-image':'walk-footprint', 'icon-size':.9, 'icon-padding':4, 'icon-rotation-alignment':'map'}});
+    }
+    map.addLayer({id:'walk-dots',type:'circle',source:'walk-points',
+        paint:{'circle-radius':4, 'circle-color':['get','color'], 'circle-stroke-color':'#fff', 'circle-stroke-width':1}});
+    if (!mapInteractionsInstalled) {
+        map.on('click','walk-dots',e=>{const id=e.features?.[0]?.properties?.id;const i=visible.findIndex(r=>r.id===id);if(i>=0){state.follow=false;select(i,true)}});
+        map.on('mouseenter','walk-dots',()=>map.getCanvas().style.cursor='pointer');
+        map.on('mousemove','walk-dots',showTip);
+        map.on('mouseleave','walk-dots',()=>{map.getCanvas().style.cursor='';hideTip()});
+        mapInteractionsInstalled = true;
+    }
+}
 
-function circle(r){const coords=[],radius=Math.max(1,r.accuracy_m);for(let i=0;i<=64;i++){const t=i/64*Math.PI*2;coords.push([r.longitude+Math.cos(t)*radius/(111320*Math.cos(r.latitude*Math.PI/180)),r.latitude+Math.sin(t)*radius/111320])}return {type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[coords]}}}
-function drawMap(){updateLegend();$('journeyMode').textContent=state.smooth?'Journey · median '+state.median:'Explore your journey';if(!mapReady||!map.getSource('walk-points'))return;map.getSource('walk-points').setData(fc(visible.map(r=>({type:'Feature',properties:{id:r.id,time:r.time,color:T.color(ageProgress(r),palette())},geometry:{type:'Point',coordinates:[r.longitude,r.latitude]}}))));const newest=visible.at(-1);map.getSource('walk-latest').setData(fc(newest&&state.points?[{type:'Feature',properties:{color:T.color(1,palette())},geometry:{type:'Point',coordinates:[newest.longitude,newest.latitude]}}]:[]));map.getSource('walk-route').setData(fc(state.route?T.routeFeatures(visible,{gap:state.gap,smooth:state.smooth,median:state.median,palette:palette()}):[]));const r=visible[selected];const accuracy=r&&state.circle?circle(r):null;if(accuracy)accuracy.properties.color=T.color(ageProgress(r),palette());map.getSource('walk-accuracy').setData(fc(accuracy?[accuracy]:[]));map.setLayoutProperty('walk-dots','visibility',state.points?'visible':'none');map.setPaintProperty('walk-dots','circle-radius',['case',['==',['get','id'],r?.id||''],7,4]);map.setPaintProperty('walk-dots','circle-stroke-color',['case',['==',['get','id'],r?.id||''],'#1d1424','#ffffff']);map.setPaintProperty('walk-dots','circle-stroke-width',['case',['==',['get','id'],r?.id||''],2,1]);$('map').dataset.smoothing=String(state.smooth);$('map').dataset.palette=palette()}
+function circle(r,fraction=1){const coords=[],radius=Math.max(1,r.accuracy_m)*fraction;for(let i=0;i<=64;i++){const t=i/64*Math.PI*2;coords.push([r.longitude+Math.cos(t)*radius/(111320*Math.cos(r.latitude*Math.PI/180)),r.latitude+Math.sin(t)*radius/111320])}return {type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[coords]}}}
+function drawMap(){updateLegend();$('journeyMode').textContent=state.smooth?'Journey · median '+state.median:'Explore your journey';if(!mapReady||!map.getSource('walk-points'))return;map.getSource('walk-points').setData(fc(visible.map(r=>({type:'Feature',properties:{id:r.id,time:r.time,color:T.color(ageProgress(r),palette())},geometry:{type:'Point',coordinates:[r.longitude,r.latitude]}}))));const newest=visible.at(-1);map.getSource('walk-latest').setData(fc(newest&&state.points?[{type:'Feature',properties:{color:T.color(1,palette())},geometry:{type:'Point',coordinates:[newest.longitude,newest.latitude]}}]:[]));map.getSource('walk-route').setData(fc(state.route?T.routeFeatures(visible,{gap:state.gap,smooth:state.smooth,median:state.median,palette:palette()}):[]));const r=visible[selected];const accuracy=r&&state.circle?mapView.accuracy(r,T.color(ageProgress(r),palette()),circle,mapMode==='watercolor'):[];map.getSource('walk-accuracy').setData(fc(accuracy));const selectedPoint=['==',['get','id'],r?.id||''];const painted=mapMode==='watercolor';if(map.getLayer('walk-point-wash')){for(const id of ['walk-point-wash','walk-footprints'])map.setLayoutProperty(id,'visibility',state.points?'visible':'none');map.setFilter('walk-footprints',['!',selectedPoint]);}map.setPaintProperty('walk-dots','circle-opacity',['case',selectedPoint,1,painted?.24:1]);map.setPaintProperty('walk-dots','circle-stroke-opacity',['case',selectedPoint,1,painted?.30:1]);map.setLayoutProperty('walk-dots','visibility',state.points?'visible':'none');map.setPaintProperty('walk-dots','circle-radius',['case',['==',['get','id'],r?.id||''],7,4]);map.setPaintProperty('walk-dots','circle-stroke-color',['case',['==',['get','id'],r?.id||''],state.mode==='street'&&state.theme==='dark'?'#ddf0fc':'#28334c',state.mode==='watercolor'?'#fbf4e7':'#ffffff']);map.setPaintProperty('walk-dots','circle-stroke-width',['case',['==',['get','id'],r?.id||''],2,1]);$('map').dataset.smoothing=String(state.smooth);$('map').dataset.palette=palette()}
 
 function fit(animate=true){if(!visible.length)return;if(!mapReady){pendingCamera='fit';return;}const b=new maplibregl.LngLatBounds();visible.forEach(r=>b.extend([r.longitude,r.latitude]));map.fitBounds(b,{padding:28,maxZoom:17,duration:animate?600:0})}
 function bounds(){const data=archive.reports,t=Date.now();let start=data[0]?.time||t-3600000,end=Math.max(start+1,data.at(-1)?.time||t);if(['15','60','180'].includes(state.window)){end=t;start=t-Number(state.window)*60000}else if(state.window==='today'){const d=new Date();d.setHours(0,0,0,0);start=+d;end=t}else if(state.window==='custom'){start=state.from?Date.parse(state.from):start;end=state.to?Date.parse(state.to):end}if(end<=start)end=start+1;return {start,end,from:start+(end-start)*state.lo/1000,to:start+(end-start)*state.hi/1000}}
 function syncFollow(){$('follow').setAttribute('aria-pressed',String(state.follow))}
-function syncControls(){for(const k of ['accuracy','gap','speed','median'])$(k).value=String(state[k]);for(const [id,key]of [['route','route'],['uncertainty','circle'],['smooth','smooth'],['points','points']])$(id).checked=state[key];$('windowStart').value=state.lo;$('windowEnd').value=state.hi;const tr=$('timeRange'),b=bounds();tr.style.setProperty('--lo',state.lo/10+'%');tr.style.setProperty('--hi',state.hi/10+'%');$('windowStart').style.zIndex=state.lo>500?'3':'1';$('windowEnd').style.zIndex='2';$('windowStart').setAttribute('aria-valuetext',fullDate(b.from));$('windowEnd').setAttribute('aria-valuetext',fullDate(b.to));$('startTime').textContent=new Date(b.from).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});$('endTime').textContent=new Date(b.to).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});document.querySelectorAll('[data-theme-choice]').forEach(b=>{const on=b.dataset.themeChoice===state.theme;b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on))});$('median').disabled=!state.smooth;$('from').value=localInput(state.from);$('to').value=localInput(state.to);document.querySelectorAll('[data-window]').forEach(b=>b.classList.toggle('active',b.dataset.window===state.window));syncFollow()}
+function syncControls(){for(const k of ['accuracy','gap','speed','median'])$(k).value=String(state[k]);for(const [id,key]of [['route','route'],['uncertainty','circle'],['smooth','smooth'],['points','points']])$(id).checked=state[key];$('windowStart').value=state.lo;$('windowEnd').value=state.hi;const tr=$('timeRange'),b=bounds();tr.style.setProperty('--lo',state.lo/10+'%');tr.style.setProperty('--hi',state.hi/10+'%');$('windowStart').style.zIndex=state.lo>500?'3':'1';$('windowEnd').style.zIndex='2';$('windowStart').setAttribute('aria-valuetext',fullDate(b.from));$('windowEnd').setAttribute('aria-valuetext',fullDate(b.to));$('startTime').textContent=new Date(b.from).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});$('endTime').textContent=new Date(b.to).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});syncMapMode();$('median').disabled=!state.smooth;$('from').value=localInput(state.from);$('to').value=localInput(state.to);document.querySelectorAll('[data-window]').forEach(b=>b.classList.toggle('active',b.dataset.window===state.window));syncFollow()}
 function render({refit=false,newData=false}={}){const b=bounds(),max=state.accuracy==='all'?Infinity:Number(state.accuracy);visible=archive.reports.filter(r=>r.time>=b.from&&r.time<=b.to&&r.accuracy_m<=max);selected=state.follow&&newData?visible.length-1:visible.findIndex(r=>r.id===state.at);if(selected<0)selected=visible.length-1;if(visible[selected])state.at=visible[selected].id;page=0;$('count').textContent=visible.length;$('total').textContent=archive.reports.length;$('historyCount').textContent=visible.length+' readings';$('empty').hidden=!!visible.length;$('timeline').max=Math.max(0,visible.length-1);$('timeline').disabled=!visible.length;syncControls();drawHistogram(b);selectionDetails();renderHistory();drawMap();if(refit)fit();else if(newData&&state.follow&&visible[selected])pan(visible[selected]);save()}
 function selectionDetails(){const r=visible[selected];$('timeline').value=Math.max(0,selected);$('previous').disabled=selected<=0;$('next').disabled=selected<0||selected>=visible.length-1;$('play').disabled=!visible.length;$('position').textContent=visible.length?`${selected+1} / ${visible.length}`:'0 / 0';$('observationLabel').textContent=selected===visible.length-1?'Latest in this view':'Selected observation';$('selectedTime').textContent=r?clock(r.timestamp):'No sightings';$('selectedMeta').textContent=r?`${new Date(r.timestamp).toLocaleDateString()} · ${ago(r.timestamp)} · ±${r.accuracy_m} m${r.temp_c!=null?' · '+tempText(r):''}`:'Widen the time window to see saved readings';$('coordinates').textContent=r?`${r.latitude.toFixed(6)}, ${r.longitude.toFixed(6)}`:'';const latest=archive.reports.at(-1);$('deviceAge').textContent=latest?'Last seen '+ago(latest.timestamp):'No sightings yet';$('checked').textContent=archive.checked_at?'Fetched '+clock(archive.checked_at):'Waiting for first fetch';const b=bounds();$('rangeLabel').textContent=state.window==='all'&&state.lo===0&&state.hi===1000?'All history':`${new Date(b.from).toLocaleDateString([],{month:'short',day:'numeric'})} ${new Date(b.from).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})} – ${new Date(b.to).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}`}
 function pan(r){if(mapReady)map.easeTo({center:[r.longitude,r.latitude],duration:350});else pendingCamera='pan'}
@@ -99,7 +193,7 @@ function stopPlay(){clearInterval(player);player=null;$('play').textContent='▶
 function startPlay(){if(!visible.length)return;state.follow=false;if(selected>=visible.length-1)select(0,true);$('play').textContent='Ⅱ';$('play').setAttribute('aria-label','Pause history');player=setInterval(()=>{if(selected>=visible.length-1){stopPlay();return}select(selected+1,true)},1000/state.speed)}
 function setWindow(value){stopPlay();state.window=value;state.lo=0;state.hi=1000;state.from=state.to='';render({refit:true})}
 $('presets').onclick=e=>{const v=e.target.dataset.window;if(v)setWindow(v)};$('resetWindow').onclick=$('emptyAll').onclick=()=>setWindow('all');$('applyDates').onclick=()=>{const a=$('from').value,b=$('to').value;if(a&&b&&new Date(a)>new Date(b)){toast('Start must be before end');return}state.window='custom';state.from=a?new Date(a).toISOString():'';state.to=b?new Date(+new Date(b)+59999).toISOString():'';state.lo=0;state.hi=1000;render({refit:true})};
-$('themePicker').onclick=e=>{const t=e.target.closest('[data-theme-choice]')?.dataset.themeChoice;if(!t||t===state.theme)return;state.theme=t;applyTheme();render()};$('smooth').onchange=()=>{state.smooth=$('smooth').checked;$('median').disabled=!state.smooth;drawMap();save()};$('median').onchange=()=>{state.median=Number($('median').value);drawMap();save()};$('points').onchange=()=>{state.points=$('points').checked;drawMap();save()};
+$('smooth').onchange=()=>{state.smooth=$('smooth').checked;$('median').disabled=!state.smooth;drawMap();save()};$('median').onchange=()=>{state.median=Number($('median').value);drawMap();save()};$('points').onchange=()=>{state.points=$('points').checked;drawMap();save()};
 $('timeRange').addEventListener('pointerdown',e=>{if(e.target.tagName==='INPUT')return;const box=$('timeRange').getBoundingClientRect(),v=clamp(Math.round((e.clientX-box.left)/box.width*1000),0,1000);if(Math.abs(v-state.lo)<=Math.abs(v-state.hi)){state.lo=Math.min(v,state.hi-1);$('windowStart').focus()}else{state.hi=Math.max(v,state.lo+1);$('windowEnd').focus()}state.follow=false;stopPlay();render()});
 $('windowStart').oninput=e=>{state.lo=Math.min(Number(e.target.value),state.hi-1);state.follow=false;stopPlay();render()};$('windowEnd').oninput=e=>{state.hi=Math.max(Number(e.target.value),state.lo+1);state.follow=false;stopPlay();render()};
 for(const id of ['accuracy','gap'])$(id).onchange=()=>{state[id]=id==='gap'?Number($(id).value):$(id).value;render()};
