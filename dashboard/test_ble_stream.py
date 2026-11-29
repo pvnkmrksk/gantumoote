@@ -8,7 +8,7 @@ import re
 import struct
 import termios
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from . import ble_stream
 
@@ -17,6 +17,62 @@ CSI = re.compile(r"\x1b\[[?\d;]*[A-Za-z]")
 
 
 class TerminalStreamTests(unittest.TestCase):
+    def test_chart_scrolls_all_readings_together(self):
+        tag = "Hagalu-002"
+        epochs = (945.913, 957.417, 974.019, 992.675)
+        history = {tag: [ble_stream.Sample("hubble", epoch, 4 + i, -56 + i, 24 + i, b"")
+                         for i, epoch in enumerate(epochs)]}
+        marker = re.compile(r"[▁-█⠁⠂⠄⡀]")
+
+        def signal(now):
+            rows = ble_stream.live_rows([tag], history, {tag: 4}, None, 120, now,
+                                       os.terminal_size((97, 24)))
+            rows = [CSI.sub("", row) for row in rows]
+            index = next(i for i, row in enumerate(rows) if row.startswith("RSSI"))
+            return sorted((match.start(), match[0]) for row in rows[index + 1:index + 4]
+                          for match in marker.finditer(row))
+
+        start = signal(1000.0)
+        self.assertEqual(len(start), 4)
+        moved = False
+        for tick in (1000.625, 1001.625, 1003.625):
+            shifted = signal(tick)
+            self.assertEqual(len(shifted), len(start))
+            distances = [x - next_x for (x, _), (next_x, _) in zip(start, shifted)]
+            self.assertEqual(len(set(distances)), 1, f"Uneven horizontal movement {distances}")
+            moved |= distances[0] > 0
+        self.assertTrue(moved)
+        self.assertTrue(all(dot in "⠁⠂⠄⡀" for _, dot in start), "Each sample must use a single dot")
+
+    def test_light_and_ble_share_time_columns_and_axes_hold_as_samples_expire(self):
+        tag = "Hagalu-002"
+        history = {tag: [ble_stream.Sample("hubble", 910, 4, -100, 24, b""),
+                         ble_stream.Sample("hubble", 988, 5, -50, 25, b"")]}
+        light = Mock()
+        light.snapshot.return_value = ("measuring", [(988, "phone", 1000)])
+        scales = {}
+        dot = re.compile(r"[⠁⠂⠄⡀]")
+
+        def draw(now):
+            rows = ble_stream.live_rows([tag], history, {tag: 2}, None, 120, now,
+                                       os.terminal_size((89, 30)), light=light, scales=scales)
+            return [CSI.sub("", row) for row in rows]
+
+        rows = draw(1000)
+        def plot_x(label, height):
+            i = next(i for i, row in enumerate(rows) if row.startswith(label))
+            return sorted(match.start() for line in rows[i + 1:i + 1 + height] for match in dot.finditer(line))
+
+        self.assertEqual(plot_x("RSSI", 3)[-1:], plot_x("Phone light", 2))
+        self.assertEqual(plot_x("Temp", 3), plot_x("RSSI", 3))
+        before = scales["rssi"]
+        draw(1031)
+        self.assertEqual(before, scales["rssi"])
+        history[tag].append(ble_stream.Sample("hubble", 1031, 5, -115, 25, b""))
+        draw(1031)
+        self.assertLessEqual(scales["rssi"][0], -115)
+        self.assertGreaterEqual(scales["rssi"][1], before[1])
+
     def test_live_screen_repaints_in_place_when_ssh_pty_resizes(self):
         tags = ["Hagalu-002", "Hagalu-003", "Hagalu-004", "Hagalu-006"]
         frames = []

@@ -80,7 +80,8 @@ class BenchTests(unittest.TestCase):
         self.assertIsNone(ble_stream.interval_between(None, 12))
         self.assertIsNone(ble_stream.interval_between(12, 11))
         self.assertEqual(3.125, ble_stream.interval_between(12, 15.125))
-        self.assertEqual("·▁·█", ble_stream.graph([(2.5, 0), (10, 10)], 0, 10, 4, 0, 10))
+        grid = ble_stream.TimeGrid(window=10, now=10, width=4)
+        self.assertEqual([0, None, None, 10], grid.readings([(2.5, 0), (10, 10)]))
 
     def test_phyphox_maps_samples_to_phone_wall_time_across_resume(self):
         client = LightClient("http://192.168.1.15:8080")

@@ -295,10 +295,12 @@ dashboard/pi/gantu-ble -d h03 h04 --record
 
 The live terminal view adapts to the window size. It arranges tags side by side when there is room and
 shows compact panels when space is tight. The interval, RSSI and temperature plots show their numeric
-scales. The per-tag summaries show the latest reading and the mean over `--window`, with the interval
-median, RSSI and temperature ranges, and raw advertising bytes where they fit. The received interval
-is measured per tag and network. A missed advert can extend that interval. The view checks for size
-and data changes four times a second and updates changed rows in place.
+scales. Dots show the latest measurement in each time column. All plots, including phone light, use
+the same time columns and step left together. The y-axis range expands only when a reading exceeds it.
+The per-tag summaries show the latest reading and the mean over `--window`, with the interval median,
+RSSI and temperature ranges, and raw advertising bytes where they fit. The received interval is
+measured per tag and network. A missed advert can extend that interval. The view checks for size and
+data changes four times a second and updates changed rows in place.
 `--record` saves the private TSV and a sibling PNG in `~/blelog` on the Pi. The PNG appears when the logger starts,
 refreshes every 30 seconds when there are new samples, and includes the final samples after Ctrl-C. It shows
 packet arrivals and counts, reception gaps with a five-gap rolling median, and raw RSSI and temperature
