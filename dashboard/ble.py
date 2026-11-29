@@ -278,7 +278,10 @@ def scan(adapter, on_packet, *, on_tick=None, refresh_seconds=10):
     try:
         if on_tick:
             on_tick()
-            GLib.timeout_add_seconds(refresh_seconds, tick)
+            if isinstance(refresh_seconds, int):
+                GLib.timeout_add_seconds(refresh_seconds, tick)
+            else:
+                GLib.timeout_add(round(1000 * refresh_seconds), tick)
         GLib.timeout_add_seconds(10, update_keys)
         loop.run()
         if not stopping:
