@@ -229,23 +229,29 @@ function installLayers() {
     const routeLayout = {'line-join':'round', 'line-cap':'round'};
     if (painted) {
         map.addLayer({id:'walk-route-wash', type:'line', source:'walk-route', layout:routeLayout,
-            paint:{'line-color':['get','color'], 'line-width':8, 'line-opacity':.14, 'line-blur':2.8}});
+            paint:{'line-color':'#8f6174', 'line-width':8, 'line-opacity':.10, 'line-blur':3.1}});
     }
     map.addLayer({id:'walk-route-line', type:'line', source:'walk-route', layout:routeLayout,
-        paint:{'line-color':['get','color'], 'line-width':painted ? 2.15 : 2.6, 'line-opacity':.89,
-             ...(painted ? {'line-dasharray':[1.25, 2.25]} : {})}});
+        paint:{'line-color':painted ? '#69485f' : ['get','color'], 'line-width':painted ? 3.2 : 2.6,
+             'line-opacity':.89, ...(painted ? {'line-dasharray':[.06, 2.85]} : {})}});
     map.addLayer({id:'walk-latest-halo', type:'circle', source:'walk-latest',
         paint:{'circle-radius':painted ? 17 : 11, 'circle-color':['get','color'],
             'circle-opacity':painted ? .25 : .18, 'circle-blur':painted ? .72 : .30}});
     if (painted) {
         map.addLayer({id:'walk-point-wash', type:'circle', source:'walk-points',
             paint:{'circle-radius':9, 'circle-color':['get','color'], 'circle-opacity':.27, 'circle-blur':.78}});
-        map.addImage('walk-footprint', mapView.footprint(), {pixelRatio:2});
-        map.addLayer({id:'walk-footprints', type:'symbol', source:'walk-points',
-            layout:{'icon-image':'walk-footprint', 'icon-size':.9, 'icon-padding':4, 'icon-rotation-alignment':'map'}});
     }
     map.addLayer({id:'walk-dots',type:'circle',source:'walk-points',
         paint:{'circle-radius':4, 'circle-color':['get','color'], 'circle-stroke-color':'#fff', 'circle-stroke-width':1}});
+    if (painted) {
+        map.addImage('walk-step-left', mapView.trailStamp(-1), {pixelRatio:2});
+        map.addImage('walk-step-right', mapView.trailStamp(1), {pixelRatio:2});
+        map.addImage('walk-ink-cross', mapView.trailStamp(0), {pixelRatio:2});
+        map.addLayer({id:'walk-footprints', type:'symbol', source:'walk-points',
+            layout:{'icon-image':['get','step'], 'icon-size':.96, 'icon-padding':3, 'icon-rotation-alignment':'viewport'}});
+        map.addLayer({id:'walk-waypoint', type:'symbol', source:'walk-points',
+            layout:{'icon-image':'walk-ink-cross', 'icon-allow-overlap':true}});
+    }
     if (!mapInteractionsInstalled) {
         map.on('click','walk-dots',e=>{const id=e.features?.[0]?.properties?.id;const i=visible.findIndex(r=>r.id===id);if(i>=0){state.follow=false;select(i,true)}});
         map.on('mouseenter','walk-dots',()=>map.getCanvas().style.cursor='pointer');
@@ -255,7 +261,16 @@ function installLayers() {
     }
 }
 
-function circle(r,fraction=1){const coords=[],radius=Math.max(1,r.accuracy_m)*fraction;for(let i=0;i<=64;i++){const t=i/64*Math.PI*2;coords.push([r.longitude+Math.cos(t)*radius/(111320*Math.cos(r.latitude*Math.PI/180)),r.latitude+Math.sin(t)*radius/111320])}return {type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[coords]}}}
+function circle(report, fraction=1, ripple=0) {
+    const coords = [], radius = Math.max(1, report.accuracy_m) * fraction;
+    for (let i=0; i<=64; i++) {
+        const angle = i / 64 * Math.PI * 2;
+        const reach = radius * (ripple ? 1 + .09*Math.sin(angle*3+ripple) + .07*Math.cos(angle*5-ripple) : 1);
+        coords.push([report.longitude + Math.cos(angle)*reach/(111320*Math.cos(report.latitude*Math.PI/180)),
+            report.latitude + Math.sin(angle)*reach/111320]);
+    }
+    return {type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[coords]}};
+}
 const trackerPins = new Map();
 
 function groupSightings() {
@@ -331,8 +346,9 @@ function drawMap() {
     const overview = inOverview();
     const showHistory = !overview || state.trails;
     const plotted = showHistory ? visible : [...new Set([...latest, current].filter(Boolean))];
-    map.getSource('walk-points').setData(fc(plotted.map(sighting =>
-        markerFeature(sighting, {id: sighting.id, time: sighting.time, color: T.color(ageProgress(sighting), palette())})
+    map.getSource('walk-points').setData(fc(plotted.map((sighting, index) =>
+        markerFeature(sighting, {id: sighting.id, time: sighting.time,
+            color: T.color(ageProgress(sighting), palette()), step:index%2?'walk-step-left':'walk-step-right'})
     )));
     map.getSource('walk-latest').setData(fc(state.points ? latest.map(sighting =>
         markerFeature(sighting, {color: overview ? trackerPinColor(sighting) : T.color(1, palette())})
@@ -350,11 +366,13 @@ function drawMap() {
     if (map.getLayer('walk-point-wash')) {
         map.setLayoutProperty('walk-point-wash', 'visibility', state.points ? 'visible' : 'none');
         map.setLayoutProperty('walk-footprints', 'visibility', state.points ? 'visible' : 'none');
+        map.setLayoutProperty('walk-waypoint', 'visibility', state.points ? 'visible' : 'none');
         map.setFilter('walk-footprints', ['!', selectedPoint]);
+        map.setFilter('walk-waypoint', selectedPoint);
     }
     const painted = mapMode === 'watercolor';
-    map.setPaintProperty('walk-dots', 'circle-opacity', ['case', selectedPoint, 1, painted ? .24 : 1]);
-    map.setPaintProperty('walk-dots', 'circle-stroke-opacity', ['case', selectedPoint, 1, painted ? .30 : 1]);
+    map.setPaintProperty('walk-dots', 'circle-opacity', painted ? .12 : 1);
+    map.setPaintProperty('walk-dots', 'circle-stroke-opacity', painted ? .12 : 1);
     map.setLayoutProperty('walk-dots', 'visibility', state.points ? 'visible' : 'none');
     map.setPaintProperty('walk-dots', 'circle-radius', ['case', selectedPoint, 7, 4]);
     map.setPaintProperty('walk-dots', 'circle-stroke-color', ['case', selectedPoint,

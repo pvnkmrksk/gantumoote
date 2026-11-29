@@ -63,36 +63,58 @@
 
     function accuracy(sighting, color, circle, painted) {
         if (!sighting) return [];
-        const rings = painted ? [[1, .12], [.79, .11], [.52, .09]] : [[1, .10]];
-        return rings.map(([fraction, opacity]) => {
-            const fill = circle(sighting, fraction);
+        const rings = painted ? [[1, .10, 0], [.78, .15, 1.45], [.52, .11, 2.28], [.34, .12, 3.2]] : [[1, .10, 0]];
+        return rings.map(([fraction, opacity, ripple]) => {
+            const fill = circle(sighting, fraction, ripple);
             fill.properties = {color, opacity, edge: fraction === 1};
             return fill;
         });
     }
 
-    function footprint() {
+    function trailStamp(side) {
         const canvas = document.createElement("canvas");
-        canvas.width = 32;
-        canvas.height = 40;
+        canvas.width = 42;
+        canvas.height = 50;
         const ink = canvas.getContext("2d");
-        ink.translate(16, 20);
-        ink.rotate(-.28);
-        // A soft impression around a toe and heel, centered on the received position.
-        ink.fillStyle = "#80577545";
-        ink.beginPath();
-        ink.ellipse(0, -2, 9, 15, 0, 0, Math.PI * 2);
-        ink.fill();
-        ink.fillStyle = "#674a69";
-        ink.beginPath();
-        ink.ellipse(0, -5, 5.3, 7, .12, 0, Math.PI * 2);
-        ink.ellipse(0, 6, 3.5, 4.5, -.15, 0, Math.PI * 2);
-        ink.fill();
+        ink.translate(21, 25);
+        if (side === 0) {
+            ink.lineCap = "round";
+            ink.lineJoin = "round";
+            ink.rotate(-.13);
+            ink.beginPath();
+            ink.moveTo(-10, -10);
+            ink.lineTo(10, 10);
+            ink.moveTo(10, -10);
+            ink.lineTo(-10, 10);
+            ink.strokeStyle = "#fff2d9";
+            ink.lineWidth = 9;
+            ink.stroke();
+            ink.strokeStyle = "#5e3556";
+            ink.lineWidth = 5;
+            ink.stroke();
+        } else {
+            ink.scale(side, 1);
+            ink.rotate(-.30);
+            ink.fillStyle = "#784b6950";
+            ink.beginPath();
+            ink.ellipse(0, -1, 12, 18, 0, 0, Math.PI * 2);
+            ink.fill();
+            ink.fillStyle = "#614258";
+            ink.beginPath();
+            ink.moveTo(-6, 2);
+            ink.bezierCurveTo(-13, -6, -7, -17, -1, -17);
+            ink.bezierCurveTo(7, -20, 12, -8, 7, -2);
+            ink.quadraticCurveTo(2, 2, -6, 2);
+            ink.fill();
+            ink.beginPath();
+            ink.ellipse(1, 9, 5, 5.8, -.2, 0, Math.PI * 2);
+            ink.fill();
+        }
         return ink.getImageData(0, 0, canvas.width, canvas.height);
     }
 
     window.GantuMapView = {
-        modes, watercolor, street, remember, addPalettes, accuracy, footprint,
+        modes, watercolor, street, remember, addPalettes, accuracy, trailStamp,
         saved: () => document.cookie.match(/(?:^|;\s*)gantu_appearance=(watercolor|street)(?:;|$)/)?.[1] || "watercolor",
     };
 })();
