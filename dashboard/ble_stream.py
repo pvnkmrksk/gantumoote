@@ -107,6 +107,7 @@ METRICS = (
 TICK_WIDTH = 7
 CHART_MARGIN = TICK_WIDTH + 2
 DASHES = "⎺⎻─⎼⎽"
+GRIDLINE = "┊"
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,15 @@ class TimeGrid:
             if 0 <= column < self.width and epoch <= self.now:
                 values[column] = value
         return values
+
+    def background(self):
+        # Space the guides for the current width, anchored to whole clock intervals.
+        target = self.window / max(1, min(6, self.width // 5))
+        magnitude = 10 ** max(0, math.floor(math.log10(target)))
+        step = next(factor * magnitude for factor in (1, 2, 3, 5, 6, 10) if factor * magnitude >= target)
+        first = math.ceil((self.now - self.window) / step) * step
+        ticks = ((epoch, GRIDLINE) for epoch in range(first, math.floor(self.now) + 1, step))
+        return [cell or " " for cell in self.readings(ticks)]
 
 
 def metric_scale(values, min_span, name, previous=None):
@@ -195,14 +205,16 @@ class TerminalScreen:
 
 
 def chart_rows(points, grid, bounds, height, *, log2=False):
+    background = grid.background()
     if bounds is None:
-        return [" " * (TICK_WIDTH + 1) + "│"] * height
+        row = " " * (TICK_WIDTH + 1) + "│" + "".join(background)
+        return [row] * height
     if log2:
         points = ((epoch, math.log2(value)) for epoch, value in points if value > 0)
     lo, hi = bounds
     levels = (height - 1) * len(DASHES)
     center = len(DASHES) // 2
-    canvas = [[" "] * grid.width for _ in range(height)]
+    canvas = [background.copy() for _ in range(height)]
     for column, value in enumerate(grid.readings(points)):
         if value is not None:
             level = round(levels * (hi - value) / (hi - lo))
@@ -324,6 +336,8 @@ def live_rows(selected, history, received_counts, log_path, window, now, size, *
             rows.append("")
     light_lines = draw_light(light, grid, scales, light_height) if light_height else []
     rows.extend(line[:width] for line in (*light_lines, *footer))
+    if color:
+        rows = [row.replace(GRIDLINE, f"\x1b[2m{GRIDLINE}\x1b[22m") for row in rows]
     return rows
 
 
