@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shared tracker · Gantumoote</title>
+<link rel="stylesheet" href="/shared/assets/maplibre.css"><link rel="stylesheet" href="/shared/assets/share.css">
+<script src="/shared/start.js" defer></script><script src="/shared/assets/maplibre.js" defer></script>
+<script src="/shared/assets/trajectory.js" defer></script><script src="/shared/assets/map-view.js" defer></script>
+<script src="/shared/assets/shared-view.js" defer></script></head>
+<body class="shared-view" data-mode="watercolor">
+<header><div><h1 id="tag">Shared tracker</h1><small>Read-only · <span id="scope"></span></small></div>
+<div class="map-modes" role="group" aria-label="Map style">
+<button type="button" data-mode="watercolor" aria-pressed="true">Watercolor</button>
+<button type="button" data-mode="street" aria-pressed="false">Street</button>
+</div></header>
+<p id="share-entry" role="status" hidden></p>
+<div id="map" aria-label="Tracker sightings map"></div>
+<section class="observation" aria-label="Sighting details" aria-live="polite">
+<strong id="seen">Loading sightings…</strong><span id="temperature"></span><span id="accuracy"></span>
+</section>
+</body>
+</html>
