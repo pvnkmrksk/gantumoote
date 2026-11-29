@@ -374,6 +374,8 @@ def main():
     mode.add_argument("--plot-day", type=date.fromisoformat, metavar="YYYY-MM-DD", help="plot the full day of local BLE and Find My reports")
     mode.add_argument("--record-known", action="store_true", help="record all tags matched by the Pi’s tag keys")
     parser.add_argument("--tags", nargs="+", metavar="TAG", help="select tags for --plot-day")
+    parser.add_argument("--appearance", choices=("street", "watercolor"), default="street",
+                        help="colour style for --plot-day")
     parser.add_argument("--diagnostics", action="store_true", help="plot recorder uptime and Find My polls with --plot-day")
     parser.add_argument("--plain", action="store_true", help="one line per advert, suitable for a file or pipe")
     parser.add_argument("--record", action="store_true", help="save a private TSV and PNG in ~/blelog on the Pi")
@@ -387,7 +389,8 @@ def main():
         else:
             from .ble_day import render_day as render
         try:
-            print(render(args.plot_day, tuple(dict.fromkeys(resolve(tag) for tag in args.tags or ()))))
+            print(render(args.plot_day, tuple(dict.fromkeys(resolve(tag) for tag in args.tags or ())),
+                         appearance=args.appearance))
         except (ImportError, OSError, ValueError, sqlite3.Error) as error:
             parser.exit(1, f"Could not plot day: {error}\n")
         return

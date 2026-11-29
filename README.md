@@ -454,7 +454,10 @@ the new host. Install the dependencies there and start only that host.
 
 This repository is for source code. The dashboard's entire `data/` directory and virtual environment
 are ignored. Apart from the optional encrypted backup above, the collector doesn't upload its keys, logs,
-backups or history anywhere. The Pi serves Stamen Watercolor tiles from the
+backups or history anywhere. Choose Watercolor or Street next to the map controls. Switching keeps the current view and selected
+sighting. The setting carries into the flash tables, interactive day plots, and day and diagnostics
+PNG downloads. The Pi serves Stamen Watercolor tiles from the
 [Cooper Hewitt archive](https://watercolormaps.collection.cooperhewitt.org/). It requests only the
 tile coordinates for the area being viewed. The archive preserves the original map artwork and
-street data. The dashboard magnifies the native tiles beyond zoom 16. Only track tags you own, or have permission to follow.
+street data. The dashboard magnifies the native tiles beyond zoom 16. In Street mode, the browser
+loads the labeled basemap from [OpenFreeMap](https://openfreemap.org/). Only track tags you own, or have permission to follow.

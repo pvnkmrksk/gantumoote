@@ -40,7 +40,7 @@ def selection(query, today):
     return day, tags
 
 
-def page(day, tags, today):
+def page(day, tags, today, *, appearance="watercolor"):
     tag_value = " ".join(short_name(tag) for tag in tags)
     query = urlencode({"date": day.isoformat(), "tags": tag_value})
     image = html.escape(f"{IMAGE}?{query}", quote=True)
@@ -49,8 +49,9 @@ def page(day, tags, today):
     events = html.escape(f"{EVENTS}?{query}", quote=True)
     tag_value = html.escape(tag_value, quote=True)
     return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="en" data-mode="{appearance}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Daily BLE plots · Gantumoote</title><link rel="stylesheet" href="/assets/flash.css">
+<link rel="stylesheet" href="/assets/map-modes.css">
 <script src="/assets/ble-day.js" defer></script></head>
 <body><main><nav aria-label="Dashboard"><a href="/flash">← Flash history &amp; Pi BLE</a><a href="/">Map</a></nav>
 <h1>BLE and Find My by day</h1>
@@ -101,8 +102,8 @@ def page(day, tags, today):
 </main></body></html>"""
 
 
-def plot(day, tags, *, diagnostics=False):
-    path = day_plot_path(Path.home() / "blelog", day, tags, diagnostics=diagnostics)
+def plot(day, tags, *, diagnostics=False, appearance="watercolor"):
+    path = day_plot_path(Path.home() / "blelog", day, tags, diagnostics=diagnostics, appearance=appearance)
 
     def fresh():
         try:
@@ -117,7 +118,8 @@ def plot(day, tags, *, diagnostics=False):
     try:
         if not fresh():
             # The Pi installs Matplotlib in its system Python for the BLE tools.
-            command = ["/usr/bin/python3", "-m", "dashboard.ble_stream", "--plot-day", day.isoformat()]
+            command = ["/usr/bin/python3", "-m", "dashboard.ble_stream", "--plot-day", day.isoformat(),
+                       "--appearance", appearance]
             if diagnostics:
                 command.append("--diagnostics")
             if tags:

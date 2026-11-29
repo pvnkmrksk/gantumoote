@@ -45,6 +45,8 @@ ASSETS = {
     "refresh.js": "application/javascript",
     "icons.svg": "image/svg+xml",
     "ui.css": "text/css",
+    "map-modes.css": "text/css",
+    "map-view.js": "application/javascript",
     "flash.css": "text/css",
     "ble-day.js": "application/javascript",
 }
@@ -172,6 +174,13 @@ class Handler(BaseHTTPRequestHandler):
             return False
         return cookie is not None and hmac.compare_digest(cookie.value.encode(), self.server.session.encode())
 
+    def appearance(self):
+        try:
+            mode = SimpleCookie(self.headers.get("Cookie", "")).get("gantu_appearance")
+        except CookieError:
+            mode = None
+        return "street" if mode and mode.value == "street" else "watercolor"
+
     def login_client(self):
         client = self.client_address[0]
         if ipaddress.ip_address(client).is_loopback and self.headers.get("CF-Ray"):
@@ -233,7 +242,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(502, {})
             return self.send(200, image, "image/jpeg", cache_control="private, max-age=604800")
         if path == "/flash":
-            return self.send(200, flash.page(DATA), "text/html; charset=utf-8", {
+            return self.send(200, flash.page(DATA, appearance=self.appearance()), "text/html; charset=utf-8", {
                 "Content-Security-Policy": "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'",
             })
         if path in (ble_day_web.PAGE, ble_day_web.IMAGE, ble_day_web.DIAGNOSTICS,
@@ -244,7 +253,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self.send(400, {"error": "Choose a valid date and up to 12 tag names."})
             if path == ble_day_web.PAGE:
-                return self.send(200, ble_day_web.page(day, tags, today), "text/html; charset=utf-8",
+                return self.send(200, ble_day_web.page(day, tags, today, appearance=self.appearance()), "text/html; charset=utf-8",
                                  ble_day_web.PAGE_HEADERS)
             if path == ble_day_web.EVENTS:
                 try:
@@ -262,7 +271,8 @@ class Handler(BaseHTTPRequestHandler):
                     "Content-Disposition": f'attachment; filename="ble-find-my-matches-{day}.csv"',
                 })
             try:
-                png = ble_day_web.plot(day, tags, diagnostics=path == ble_day_web.DIAGNOSTICS)
+                png = ble_day_web.plot(day, tags, diagnostics=path == ble_day_web.DIAGNOSTICS,
+                                       appearance=self.appearance())
             except (OSError, subprocess.SubprocessError):
                 return self.send(503, {"error": "The day plot is temporarily unavailable."},
                                  headers={"Retry-After": "30"})
