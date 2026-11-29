@@ -430,6 +430,7 @@ the new host. Install the dependencies there and start only that host.
 
 This repository is for source code. The dashboard's entire `data/` directory and virtual environment
 are ignored. Apart from the optional encrypted backup above, the collector doesn't upload its keys, logs,
-backups or history anywhere. Map
-tiles come from [OpenFreeMap](https://openfreemap.org/), so the browser requests tiles for the
-area you're viewing. Only track tags you own, or have permission to follow.
+backups or history anywhere. The Pi serves Stamen Watercolor tiles from the
+[Cooper Hewitt archive](https://watercolormaps.collection.cooperhewitt.org/). It requests only the
+tile coordinates for the area being viewed. The archive preserves the original map artwork and
+street data. The dashboard magnifies the native tiles beyond zoom 16. Only track tags you own, or have permission to follow.
