@@ -104,32 +104,38 @@ METRICS = (
     ("rssi", "RSSI", "dBm", 0, 15.0, "36"),
     ("temp", "Temp", "°C", 1, 4.0, "35"),
 )
+TICK_WIDTH = 7
+CHART_MARGIN = TICK_WIDTH + 2
+DOTS = "⠁⠂⠄⡀"
 
 
-def graph_rows(points, start, now, width, lo, hi, height):
-    """Render the latest reading in each time bucket on the given y scale."""
-    buckets = [None] * width
-    for epoch, value in points:
-        if start <= epoch <= now and value is not None:
-            column = min(width - 1, int((epoch - start) / (now - start) * width))
-            buckets[column] = value
-    cells = [["·" if row == height // 2 else " "] * width for row in range(height)]
-    levels = height * 8 - 1
-    for column, value in enumerate(buckets):
-        if value is not None:
-            level = max(0, min(levels, round(levels * (value - lo) / (hi - lo))))
-            cells[height - 1 - level // 8][column] = "▁▂▃▄▅▆▇█"[level % 8]
-    return ["".join(row) for row in cells]
+@dataclass(frozen=True)
+class TimeGrid:
+    window: int
+    now: float
+    width: int
+
+    def bucket(self, epoch):
+        return math.floor(epoch * self.width / self.window)
+
+    def readings(self, points):
+        # Subtract bucket indices so a tick translates the entire history by the same amount.
+        first = self.bucket(self.now) - self.width + 1
+        values = [None] * self.width
+        for epoch, value in points:
+            column = self.bucket(epoch) - first
+            if 0 <= column < self.width and epoch <= self.now:
+                values[column] = value
+        return values
 
 
-def graph(points, start, now, width, lo, hi):
-    return graph_rows(points, start, now, width, lo, hi, 1)[0]
-
-
-def metric_scale(values, min_span, name):
+def metric_scale(values, min_span, name, previous=None):
+    if previous:
+        if not values or (min(values) >= previous[0] and max(values) <= previous[1]):
+            return previous
+        values = [*values, *previous]
     if name == "interval":
-        lo, hi = 0.0, max(values, default=min_span)
-        hi = max(hi, min_span)
+        lo, hi = 0.0, max(min_span, max(values, default=0))
     elif values:
         lo, hi = min(values), max(values)
         padding = max(min_span - (hi - lo), 0.0) / 2
@@ -140,6 +146,14 @@ def metric_scale(values, min_span, name):
     magnitude = 10 ** math.floor(math.log10(half_span))
     step = next(magnitude * factor for factor in (1, 2, 2.5, 5, 10) if magnitude * factor >= half_span)
     return math.floor(lo / step) * step, math.ceil(hi / step) * step
+
+
+def chart_scale(scales, name, values, min_span):
+    if not values:
+        return scales.get(name)
+    bounds = metric_scale(values, min_span, name, scales.get(name))
+    scales[name] = bounds
+    return bounds
 
 
 class TerminalScreen:
@@ -176,29 +190,34 @@ class TerminalScreen:
             if old != new:
                 changes.append(f"\x1b[{index};1H{new}\x1b[K")
         if changes:
-            self.out.write("".join(changes))
+            self.out.write("\x1b[?2026h" + "".join(changes) + "\x1b[?2026l")
             self.out.flush()
         self.size, self.rows = size, rows
 
 
-def chart_rows(points, start, now, width, bounds, height):
+def chart_rows(points, grid, bounds, height):
+    if bounds is None:
+        return [" " * (TICK_WIDTH + 1) + "│"] * height
     lo, hi = bounds
-    if height == 1:
-        left, right = f"{lo:>5g} │", f"│ {hi:<5g}"
-        inner = width - len(left) - len(right)
-        if inner > 0:
-            return [left + graph(points, start, now, inner, lo, hi) + right]
-    else:
-        ticks = [f"{value:g}" for value in (hi, (hi + lo) / 2, lo)]
-        axis = max(5, *map(len, ticks))
-        inner = width - axis - 2
-        if inner > 0:
-            return [f"{tick:>{axis}} │{line}" for tick, line in
-                    zip(ticks, graph_rows(points, start, now, inner, lo, hi, height))]
-    return graph_rows(points, start, now, width, lo, hi, height)
+    levels = height * len(DOTS) - 1
+    canvas = [[" "] * grid.width for _ in range(height)]
+    for column, value in enumerate(grid.readings(points)):
+        if value is not None:
+            level = round(levels * (hi - value) / (hi - lo))
+            row, dot = divmod(max(0, min(levels, level)), len(DOTS))
+            canvas[row][column] = DOTS[dot]
+    ticks = (hi - (hi - lo) * row / (height - 1) for row in range(height))
+    rows = []
+    for value, cells in zip(ticks, canvas):
+        label = f"{value:g}"
+        if len(label) > TICK_WIDTH:
+            label = f"{value:.0e}"
+        rows.append(f"{label:>{TICK_WIDTH}} │" + "".join(cells))
+    return rows
 
 
-def tag_panel(tag, latest, count, points, scale, start, now, width, height):
+def tag_panel(tag, latest, count, points, scale, grid, width, height):
+    now = grid.now
     age = f"{max(0, int(now - latest.epoch))}s ago" if latest else "Waiting"
     if height < 4:
         values = (value_text(getattr(latest, metric), unit, decimals)
@@ -206,11 +225,12 @@ def tag_panel(tag, latest, count, points, scale, start, now, width, height):
         return [("  ".join((short_name(tag), age, *values)), "1")]
 
     label = f"{short_name(tag)}  {tag}"
-    panel = [(label if height >= 5 else f"{short_name(tag)}  ·  {age}  ·  {count} heard", "1")]
-    if height >= 5:
+    separate_age = height >= 5 and height != 10
+    panel = [(label if separate_age else f"{short_name(tag)}  ·  {age}  ·  {count} heard", "1")]
+    if separate_age:
         when = f"{datetime.fromtimestamp(latest.epoch):%H:%M:%S}  " if latest else ""
         panel.append((f"{when}{age}  ·  {count} heard", ""))
-    chart_height = 3 if height >= 16 else 1 if height >= 8 else 0
+    chart_height = (3 if height >= 14 else 2 if height >= 10 else 0) if grid.width else 0
     for name, title, unit, decimals, _, color in METRICS:
         shown = value_text(getattr(latest, name) if latest else None, unit, decimals)
         text = f"{title:<8} {shown}"
@@ -230,7 +250,7 @@ def tag_panel(tag, latest, count, points, scale, start, now, width, height):
                 text += detail
         panel.append((text, color))
         if chart_height:
-            panel.extend((row, color) for row in chart_rows(series, start, now, width, scale[name], chart_height))
+            panel.extend((row, color) for row in chart_rows(series, grid, scale[name], chart_height))
     if latest and height - len(panel) >= 2:
         panel.append((f"{NETWORK[latest.network]} raw AD · {len(latest.raw)} B", "2"))
         raw = textwrap.wrap(latest.raw.hex(" ").upper(), width=width, break_long_words=False)
@@ -238,11 +258,12 @@ def tag_panel(tag, latest, count, points, scale, start, now, width, height):
     return panel
 
 
-def live_rows(selected, history, received_counts, log_path, window, now, size, light_lines=None):
+def live_rows(selected, history, received_counts, log_path, window, now, size, *, light=None, scales=None):
     start = now - window
+    scales = {} if scales is None else scales
     # Leave the terminal's last column clear, including during a window resize.
     width, height = max(0, size.columns - 1), size.lines
-    heading = f"GANTU BLE  ·  last {window}s  ·  {datetime.fromtimestamp(now):%H:%M:%S}"
+    heading = f"GANTU BLE  ·  −{window}s → now  ·  {datetime.fromtimestamp(now):%H:%M:%S}"
     if not width or not height:
         return []
     stop = "Ctrl-C to stop"
@@ -253,10 +274,10 @@ def live_rows(selected, history, received_counts, log_path, window, now, size, l
     available = max(0, height - 1 - len(footer))
     max_columns = max(1, (width + 3) // 37)
     bands = math.ceil(len(selected) / max_columns)
-    light = light_lines(start, now, width) if light_lines else []
-    if light and available < 4 * bands + len(light):
-        light = light[:1] if available > bands else []
-    available -= len(light)
+    light_height = 0
+    if light and available > bands:
+        light_height = 3 if width > CHART_MARGIN and available >= 10 * bands + 3 else 1
+    available -= light_height
     if not available:
         return [heading[:width]]
     visible = selected[:available * max_columns]
@@ -266,15 +287,16 @@ def live_rows(selected, history, received_counts, log_path, window, now, size, l
     bands = math.ceil(len(visible) / max_columns)
     columns = math.ceil(len(visible) / bands)
     panel_width = (width - 3 * (columns - 1)) // columns
+    grid = TimeGrid(window, now, max(0, panel_width - CHART_MARGIN))
     panel_height, separators = divmod(available, bands)
     panel_height = min(panel_height, 19)
     points = {}
-    for tag in visible:
+    for tag in selected:
         recent = [sample for sample in history[tag] if start <= sample.epoch <= now]
         points[tag] = {name: [(sample.epoch, value) for sample in recent
                              if (value := getattr(sample, name)) is not None]
                        for name, *_ in METRICS}
-    scale = {name: metric_scale([value for tag in visible for _, value in points[tag][name]], min_span, name)
+    scale = {name: chart_scale(scales, name, [value for tag in selected for _, value in points[tag][name]], min_span)
              for name, _, _, _, min_span, _ in METRICS}
     color = "NO_COLOR" not in os.environ
 
@@ -286,7 +308,7 @@ def live_rows(selected, history, received_counts, log_path, window, now, size, l
     rows = [heading[:width]]
     for index in range(0, len(visible), columns):
         band = [tag_panel(tag, history[tag][-1] if history[tag] else None, received_counts[tag],
-                          points[tag], scale, start, now, panel_width, panel_height)
+                          points[tag], scale, grid, panel_width, panel_height)
                 for tag in visible[index:index + columns]]
         rows.extend(" │ ".join(map(format_cell, cells)).rstrip()
                     for cells in zip_longest(*band, fillvalue=("", "")))
@@ -295,18 +317,21 @@ def live_rows(selected, history, received_counts, log_path, window, now, size, l
             rows.extend([""] * (panel_height - max(map(len, band))))
         if index // columns < separators:
             rows.append("")
-    rows.extend(line[:width] for line in (*light, *footer))
+    light_lines = draw_light(light, grid, scales, light_height) if light_height else []
+    rows.extend(line[:width] for line in (*light_lines, *footer))
     return rows
 
 
-def draw_light(feed, start, now, width):
+def draw_light(feed, grid, scales, height):
     status, samples = feed.snapshot()
     value = f"{samples[-1][2]:,.1f} lx" if samples else "—"
     observed = datetime.fromtimestamp(samples[-1][0]).strftime("%H:%M:%S.%f")[:-3] if samples else ""
-    points = [(epoch, lux) for epoch, _, lux in samples if start <= epoch <= now]
-    scale = metric_scale([lux for _, lux in points], 100.0, "illuminance")
     title = f"Phone light   {value}   {observed}   ·   {status}"
-    return [title, *chart_rows(points, start, now, width, scale, 1)]
+    if height == 1 or not grid.width:
+        return [title]
+    points = [(epoch, lux) for epoch, _, lux in samples if grid.now - grid.window <= epoch <= grid.now]
+    bounds = chart_scale(scales, "illuminance", [lux for _, lux in points], 100.0)
+    return [title, *chart_rows(points, grid, bounds, height - 1)]
 
 
 def create_recording(directory, selected):
@@ -374,6 +399,7 @@ def main():
     history = {tag: deque(maxlen=4096) for tag in selected}
     received_counts = dict.fromkeys(selected, 0)
     previous = {}
+    scales = {}
     plain = args.record_known or args.plain or not sys.stdout.isatty() or os.environ.get("TERM") == "dumb"
     screen = TerminalScreen(sys.stdout) if not plain else None
     log_file = log_path = writer = None
@@ -435,8 +461,8 @@ def main():
 
     def refresh():
         size = screen.dimensions()
-        render_light = (lambda start, now, width: draw_light(light, start, now, width)) if light else None
-        rows = live_rows(selected, history, received_counts, log_path, args.window, time.time(), size, render_light)
+        rows = live_rows(selected, history, received_counts, log_path, args.window,
+                         time.time(), size, light=light, scales=scales)
         screen.update(rows, size)
 
     if plain:
