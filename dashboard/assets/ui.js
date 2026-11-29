@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id),boot=window.WALK_BOOT,T=window.WalkTraje
 $('deviceName').textContent=archive.tag;document.title=archive.tag+' · Live map';
 const clamp=(n,min,max)=>Math.min(max,Math.max(min,n));
 const systemTheme=window.matchMedia&&matchMedia('(prefers-color-scheme: light)').matches?'light':'dark';
-const defaults={window:'all',from:'',to:'',accuracy:'all',gap:30,theme:systemTheme,smooth:false,median:5,points:true,labels:true,route:true,circle:true,follow:true,trails:false,lo:0,hi:1000,speed:1,at:''};
+const defaults={window:'all',from:'',to:'',accuracy:'all',gap:30,theme:systemTheme,smooth:false,median:5,points:true,route:true,circle:true,follow:true,trails:false,lo:0,hi:1000,speed:1,at:''};
 const params=new URLSearchParams(location.hash.slice(1));
 const initialTracker = params.get('device') || archive.device_id;
 let trackerId = archive.device_id;
@@ -23,7 +23,7 @@ const hasViewParams=[...Object.keys(defaults),'c','z'].some(k=>params.has(k));
 const source=hasViewParams?Object.fromEntries(params):{...saved,...Object.fromEntries(params)};
 let access=boot.access;if(params.has('access')){params.delete('access');history.replaceState(null,'','#'+params.toString())}let state={...defaults};
 for(const k of ['window','from','to','accuracy','at','theme'])if(source[k]!==undefined)state[k]=String(source[k]);
-for(const k of ['labels','route','circle','follow','smooth','points','trails'])if(source[k]!==undefined)state[k]=source[k]===true||source[k]==='1'||source[k]==='true';
+for(const k of ['route','circle','follow','smooth','points','trails'])if(source[k]!==undefined)state[k]=source[k]===true||source[k]==='1'||source[k]==='true';
 for(const [k,min,max]of [['lo',0,999],['hi',1,1000],['gap',5,60],['speed',.5,4],['median',3,7]])if(Number.isFinite(Number(source[k])))state[k]=clamp(Number(source[k]),min,max);
 if(!['15','60','180','today','all','custom'].includes(state.window))state.window='all';
 if(!['all','50','100','250','1000'].includes(state.accuracy))state.accuracy='all';
@@ -73,8 +73,28 @@ function keepHistory(id, snapshot) {
 const initialHistory = historySnapshot(archive);
 keepHistory(archive.device_id, initialHistory);
 let version = initialHistory.version;
-// One choice sets everything: dark map with magma (newest bright), light map with reversed magma (newest dark).
-const palette=()=>state.theme==='dark'?'magma':'magma_r',basemap=()=>'https://tiles.openfreemap.org/styles/'+(state.theme==='dark'?'dark':'positron');
+// Watercolor is the same basemap in both dashboard themes.
+const palette = () => 'magma_r';
+const basemap = {
+    version: 8,
+    sources: {
+        watercolor: {
+            type: 'raster',
+            tiles: [location.origin + '/map/watercolor/{z}/{x}/{y}.jpg'],
+            tileSize: 256,
+            maxzoom: 16,
+            attribution: 'Map tiles by <a href="https://stamen.com/">Stamen Design</a> ' +
+                '(<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>), ' +
+                'archived by <a href="https://watercolormaps.collection.cooperhewitt.org/">Cooper Hewitt</a>. ' +
+                'Data by <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> ' +
+                '(<a href="https://creativecommons.org/licenses/by-sa/2.0/">CC BY-SA</a>).',
+        },
+    },
+    layers: [
+        {id: 'watercolor-paper', type: 'background', paint: {'background-color': '#f1eddf'}},
+        {id: 'watercolor', type: 'raster', source: 'watercolor'},
+    ],
+};
 const uiColor=t=>T.color(.2+.8*t,palette());
 function applyTheme(){document.documentElement.dataset.theme=state.theme;const color='#ed8129';document.documentElement.style.setProperty('--accent',color);document.documentElement.style.setProperty('--accent-soft',color+'1c');document.documentElement.style.setProperty('--accent-border',color+'4a');document.querySelector('meta[name="theme-color"]').content=state.theme==='dark'?'#141119':'#ffffff'}
 function ageProgress(r){return T.progress(r.time,visible[0]?.time||0,visible.at(-1)?.time||0)}
@@ -99,9 +119,9 @@ settingsButton.onclick = () => setSidebar(!sidebar.classList.contains('open'), t
 $('closeSidebar').onclick = $('scrim').onclick = () => setSidebar(false, true);
 smallScreen.addEventListener('change', () => setSidebar(false));
 syncSidebar();
-let map;try{map=new maplibregl.Map({container:'map',style:basemap(),center:initial,zoom,attributionControl:{compact:true},pitch:0,bearing:0});map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right');map.dragRotate.disable();map.touchZoomRotate.disableRotation()}catch(e){$('mapError').hidden=false;$('mapError').textContent='This browser could not start the map. Try Safari or Chrome with graphics acceleration enabled.';return}
+let map;try{map=new maplibregl.Map({container:'map',style:basemap,center:initial,zoom,attributionControl:{compact:true},pitch:0,bearing:0});map.addControl(new maplibregl.NavigationControl({showCompass:false}),'top-right');map.dragRotate.disable();map.touchZoomRotate.disableRotation()}catch(e){$('mapError').hidden=false;$('mapError').textContent='This browser could not start the map. Try Safari or Chrome with graphics acceleration enabled.';return}
 map.on('error',e=>{if(!mapReady){$('mapError').hidden=false;$('mapError').textContent='Loading map… If it stays blank, check your connection.'}});
-map.on('style.load',()=>{applyPadding(false);mapReady=true;$('map').dataset.ready='true';$('mapError').hidden=true;cleanLabels();installLayers();drawMap();if(pendingCamera==='fit')fit();else if(pendingCamera==='pan'&&visible[selected])pan(visible[selected]);else if(!camera&&!params.has('c'))fit(false);pendingCamera=null;camera=[map.getCenter().lng,map.getCenter().lat]});
+map.on('style.load',()=>{applyPadding(false);mapReady=true;$('map').dataset.ready='true';$('mapError').hidden=true;installLayers();drawMap();if(pendingCamera==='fit')fit();else if(pendingCamera==='pan'&&visible[selected])pan(visible[selected]);else if(!camera&&!params.has('c'))fit(false);pendingCamera=null;camera=[map.getCenter().lng,map.getCenter().lat]});
 map.on('moveend',save);
 // The controls can move over the map while the camera keeps its place.
 const immersive=()=>document.body.classList.contains('immersive');
@@ -132,7 +152,6 @@ document.addEventListener('keydown', event => {
     else if (sidebar.classList.contains('open')) setSidebar(false, true);
 });
 map.on('dragstart',()=>{state.follow=false;syncFollow();save()});
-function cleanLabels(){for(const layer of map.getStyle().layers||[]){if(layer.type!=='symbol')continue;const name=layer.id.toLowerCase();const clutter=/poi|housenumber|house-number|mountain|peak|airport|aeroway|transit|railway/.test(name);try{map.setLayoutProperty(layer.id,'visibility',state.labels&&!clutter?'visible':'none')}catch(_){}}}
 const fc=features=>({type:'FeatureCollection',features});
 let mapInteractionsInstalled=false;
 // Temperature from the tag's Find My status byte, decoded by the server for tags that send it.
@@ -237,7 +256,7 @@ function drawMap() {
     map.setLayoutProperty('walk-dots', 'visibility', state.points ? 'visible' : 'none');
     map.setPaintProperty('walk-dots', 'circle-radius', ['case', selectedPoint, 7, 4]);
     map.setPaintProperty('walk-dots', 'circle-stroke-color', ['case', selectedPoint,
-        state.theme === 'dark' ? '#f5e8ed' : '#1d1424', state.theme === 'dark' ? '#817189' : '#ffffff']);
+        '#1d1424', '#ffffff']);
     map.setPaintProperty('walk-dots', 'circle-stroke-width', ['case', selectedPoint, 2, 1]);
     showTrackerPins(overview ? latest : [], current);
     $('map').dataset.smoothing = String(state.smooth);
@@ -265,7 +284,7 @@ function syncControls(){
     $('fit').title = overview ? 'Fit visible trackers' : 'Fit visible sightings';
     $('fit').setAttribute('aria-label', $('fit').title);
     $('overviewTrails').checked = state.trails;
-    for(const k of ['accuracy','gap','speed','median'])$(k).value=String(state[k]);for(const [id,key]of [['labels','labels'],['route','route'],['uncertainty','circle'],['smooth','smooth'],['points','points']])$(id).checked=state[key];$('windowStart').value=state.lo;$('windowEnd').value=state.hi;const tr=$('timeRange'),b=bounds();tr.style.setProperty('--lo',state.lo/10+'%');tr.style.setProperty('--hi',state.hi/10+'%');$('windowStart').style.zIndex=state.lo>500?'3':'1';$('windowEnd').style.zIndex='2';$('windowStart').setAttribute('aria-valuetext',fullDate(b.from));$('windowEnd').setAttribute('aria-valuetext',fullDate(b.to));$('startTime').textContent=new Date(b.from).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});$('endTime').textContent=new Date(b.to).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});document.querySelectorAll('[data-theme-choice]').forEach(b=>{const on=b.dataset.themeChoice===state.theme;b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on))});$('median').disabled=!state.smooth;$('from').value=localInput(state.from);$('to').value=localInput(state.to);document.querySelectorAll('[data-window]').forEach(b=>{const on=b.dataset.window===state.window;b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on))});syncFollow()}
+    for(const k of ['accuracy','gap','speed','median'])$(k).value=String(state[k]);for(const [id,key]of [['route','route'],['uncertainty','circle'],['smooth','smooth'],['points','points']])$(id).checked=state[key];$('windowStart').value=state.lo;$('windowEnd').value=state.hi;const tr=$('timeRange'),b=bounds();tr.style.setProperty('--lo',state.lo/10+'%');tr.style.setProperty('--hi',state.hi/10+'%');$('windowStart').style.zIndex=state.lo>500?'3':'1';$('windowEnd').style.zIndex='2';$('windowStart').setAttribute('aria-valuetext',fullDate(b.from));$('windowEnd').setAttribute('aria-valuetext',fullDate(b.to));$('startTime').textContent=new Date(b.from).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});$('endTime').textContent=new Date(b.to).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});document.querySelectorAll('[data-theme-choice]').forEach(b=>{const on=b.dataset.themeChoice===state.theme;b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on))});$('median').disabled=!state.smooth;$('from').value=localInput(state.from);$('to').value=localInput(state.to);document.querySelectorAll('[data-window]').forEach(b=>{const on=b.dataset.window===state.window;b.classList.toggle('active',on);b.setAttribute('aria-pressed',String(on))});syncFollow()}
 function render({refit=false,newData=false}={}){const b=bounds(),max=state.accuracy==='all'?Infinity:Number(state.accuracy);visible=archive.reports.filter(r=>r.time>=b.from&&r.time<=b.to&&r.accuracy_m<=max);selected=state.follow&&newData?visible.length-1:visible.findIndex(r=>r.id===state.at);if(selected<0)selected=visible.length-1;if(visible[selected])state.at=visible[selected].id;page=0;$('count').textContent=trackerLoadState?'—':visible.length;$('total').textContent=trackerLoadState?'—':archive.reports.length;$('historyCount').textContent=trackerLoadState?'':visible.length+' readings';updateEmptyState();$('timeline').max=Math.max(0,visible.length-1);$('timeline').disabled=!visible.length;syncControls();drawHistogram(b);selectionDetails();renderHistory();drawMap();if(refit)fit();else if(newData&&state.follow&&visible[selected]){if(inOverview())fit();else pan(visible[selected])}save()}
 function updateEmptyState() {
     const hasDevice = inOverview() ? archive.device_count > 0 : Boolean(archive.device_id);
@@ -317,11 +336,11 @@ function stopPlay(){clearInterval(player);player=null;setPlayButton(false)}
 function startPlay(){if(!visible.length)return;state.follow=false;if(selected>=visible.length-1)select(0,true);setPlayButton(true);player=setInterval(()=>{if(selected>=visible.length-1){stopPlay();return}select(selected+1,true)},1000/state.speed)}
 function setWindow(value){stopPlay();state.window=value;state.lo=0;state.hi=1000;state.from=state.to='';render({refit:true})}
 $('presets').onclick=e=>{const v=e.target.dataset.window;if(v)setWindow(v)};$('resetWindow').onclick=$('emptyAll').onclick=()=>setWindow('all');$('applyDates').onclick=()=>{const a=$('from').value,b=$('to').value;if(a&&b&&new Date(a)>new Date(b)){toast('Start must be before end');return}state.window='custom';state.from=a?new Date(a).toISOString():'';state.to=b?new Date(+new Date(b)+59999).toISOString():'';state.lo=0;state.hi=1000;render({refit:true})};
-$('themePicker').onclick=e=>{const t=e.target.closest('[data-theme-choice]')?.dataset.themeChoice;if(!t||t===state.theme)return;state.theme=t;applyTheme();mapReady=false;$('map').dataset.ready='false';map.setStyle(basemap(),{diff:false});render()};$('smooth').onchange=()=>{state.smooth=$('smooth').checked;$('median').disabled=!state.smooth;drawMap();save()};$('median').onchange=()=>{state.median=Number($('median').value);drawMap();save()};$('points').onchange=()=>{state.points=$('points').checked;drawMap();save()};
+$('themePicker').onclick=e=>{const t=e.target.closest('[data-theme-choice]')?.dataset.themeChoice;if(!t||t===state.theme)return;state.theme=t;applyTheme();render()};$('smooth').onchange=()=>{state.smooth=$('smooth').checked;$('median').disabled=!state.smooth;drawMap();save()};$('median').onchange=()=>{state.median=Number($('median').value);drawMap();save()};$('points').onchange=()=>{state.points=$('points').checked;drawMap();save()};
 $('timeRange').addEventListener('pointerdown',e=>{if(trackerLoadState||e.target.tagName==='INPUT')return;const box=$('timeRange').getBoundingClientRect(),v=clamp(Math.round((e.clientX-box.left)/box.width*1000),0,1000);if(Math.abs(v-state.lo)<=Math.abs(v-state.hi)){state.lo=Math.min(v,state.hi-1);$('windowStart').focus()}else{state.hi=Math.max(v,state.lo+1);$('windowEnd').focus()}state.follow=false;stopPlay();render()});
 $('windowStart').oninput=e=>{state.lo=Math.min(Number(e.target.value),state.hi-1);state.follow=false;stopPlay();render()};$('windowEnd').oninput=e=>{state.hi=Math.max(Number(e.target.value),state.lo+1);state.follow=false;stopPlay();render()};
 for(const id of ['accuracy','gap'])$(id).onchange=()=>{state[id]=id==='gap'?Number($(id).value):$(id).value;render()};
-$('labels').onchange=()=>{state.labels=$('labels').checked;cleanLabels();save()};$('route').onchange=()=>{state.route=$('route').checked;drawMap();save()};$('uncertainty').onchange=()=>{state.circle=$('uncertainty').checked;drawMap();save()};
+$('route').onchange=()=>{state.route=$('route').checked;drawMap();save()};$('uncertainty').onchange=()=>{state.circle=$('uncertainty').checked;drawMap();save()};
 $('timeline').oninput=e=>{stopPlay();state.follow=false;select(Number(e.target.value),true)};$('previous').onclick=()=>{stopPlay();state.follow=false;select(selected-1,true)};$('next').onclick=()=>{stopPlay();state.follow=false;select(selected+1,true)};$('play').onclick=()=>player?stopPlay():startPlay();$('speed').onchange=()=>{state.speed=Number($('speed').value);if(player){stopPlay();startPlay()}save()};$('fit').onclick=()=>fit();$('latest').onclick=()=>{stopPlay();state.follow=true;if(!visible.length)setWindow('all');select(visible.length-1,true)};$('follow').onclick=()=>{stopPlay();state.follow=!state.follow;syncFollow();if(state.follow)select(visible.length-1,true);save()};
 async function copy(text,message){try{await navigator.clipboard.writeText(text);toast(message)}catch(_){prompt('Copy this private value:',text)}}
 $('share').onclick=()=>{save();setTimeout(()=>copy(location.href,'Link to this view copied. It holds no access code: whoever opens it signs in first.'),180)};$('copyKey').onclick = async () => {

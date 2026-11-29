@@ -21,13 +21,14 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from pywebpush import WebPushException, webpush
 
-from . import ble_day_web, flash
+from . import ble_day_web, flash, watercolor
 from .ble import reception_history
 from .ble_day import match_events, matches_csv
 from .guide_view import guide_html, GUIDES
@@ -141,7 +142,7 @@ class Handler(BaseHTTPRequestHandler):
         # Access logs can contain tracker paths. Keep only startup and operational messages.
         pass
 
-    def send(self, code, body, kind="application/json", headers=None):
+    def send(self, code, body, kind="application/json", headers=None, *, cache_control="no-store"):
         if kind in ("application/json", "application/manifest+json"):
             body = json.dumps(body)
         if isinstance(body, str):
@@ -149,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", kind)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
@@ -220,6 +221,17 @@ class Handler(BaseHTTPRequestHandler):
             )
             page = (HERE / "ui.html").read_text().replace("__BOOT_JSON__", boot)
             return self.send(200, page, "text/html; charset=utf-8")
+        if path.startswith(watercolor.PREFIX):
+            tile = watercolor.coordinates(path)
+            if tile is None:
+                return self.send(404, {})
+            try:
+                image = watercolor.load_tile(*tile)
+            except HTTPError as error:
+                return self.send(404 if error.code == 404 else 502, {})
+            except (OSError, ValueError):
+                return self.send(502, {})
+            return self.send(200, image, "image/jpeg", cache_control="private, max-age=604800")
         if path == "/flash":
             return self.send(200, flash.page(DATA), "text/html; charset=utf-8", {
                 "Content-Security-Policy": "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'",
