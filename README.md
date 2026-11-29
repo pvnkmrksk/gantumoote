@@ -274,11 +274,10 @@ dashboard/pi/gantu-ble -d h03 h04 --record
 
 The live terminal view adapts to the window size. It arranges tags side by side when there is room and
 shows compact panels when space is tight. The interval, RSSI and temperature plots show their numeric
-scales. A horizontal dash shows the latest measurement in each time column. The interval scale is
-log₂ with labels in seconds, so each doubling takes the same vertical space. The axis plots positive
-gaps. All plots, including phone light, share faint vertical guides that scroll left with the readings.
-Faint horizontal guides line up with the y-axis labels. The y-axis range expands only when a reading
-exceeds it.
+scales. A bold horizontal dash shows the latest measurement in each time column. The interval scale
+is log₂ and uses powers of two in seconds. All plots, including phone light, share a faint grid that
+stays in place as readings scroll left. The bottom axis labels each time guide by age, with
+`now` at the right. The y-axis range expands only when a reading exceeds it.
 The per-tag summaries show the latest reading and the mean over `--window`, with the interval median,
 RSSI and temperature ranges, and raw advertising bytes where they fit. The received interval is
 measured per tag and network. A missed advert can extend that interval. The view checks for size and

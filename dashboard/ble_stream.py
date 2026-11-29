@@ -17,6 +17,7 @@ from collections import deque
 from contextlib import closing, nullcontext
 from dataclasses import dataclass
 from datetime import date, datetime
+from functools import cached_property
 from itertools import zip_longest
 from pathlib import Path
 from statistics import fmean, median
@@ -106,11 +107,11 @@ METRICS = (
 )
 TICK_WIDTH = 7
 CHART_MARGIN = TICK_WIDTH + 2
-DASHES = "⎺⎻─⎼⎽"
+DASHES = "▔⎻━⎼▁"
 TIME_GUIDE = "┊"
 VALUE_GUIDE = "┄"
 GUIDE_CROSSING = "┼"
-GUIDE_RUN = re.compile(f"[{TIME_GUIDE}{VALUE_GUIDE}{GUIDE_CROSSING}]+")
+PLOT_RUN = re.compile(f"[{TIME_GUIDE}{VALUE_GUIDE}{GUIDE_CROSSING}]+|[{DASHES}]+")
 
 
 @dataclass(frozen=True)
@@ -132,14 +133,36 @@ class TimeGrid:
                 values[column] = value
         return values
 
-    def background(self):
-        # Space the guides for the current width, anchored to whole clock intervals.
-        target = self.window / max(1, min(6, self.width // 5))
-        magnitude = 10 ** max(0, math.floor(math.log10(target)))
+    @cached_property
+    def ticks(self):
+        if self.width < 3:
+            return []
+        # Place labels by age so the guides stay put as timestamp buckets scroll.
+        target = self.window / max(1, min(6, (self.width - 1) // 7))
+        magnitude = 10 ** math.floor(math.log10(target))
         step = next(factor * magnitude for factor in (1, 2, 3, 5, 6, 10) if factor * magnitude >= target)
-        first = math.ceil((self.now - self.window) / step) * step
-        ticks = ((epoch, TIME_GUIDE) for epoch in range(first, math.floor(self.now) + 1, step))
-        return [cell or " " for cell in self.readings(ticks)]
+        ticks = []
+        next_label = self.width + 1
+        for age in range(0, self.window + 1, step):
+            label = f"−{age}s" if age else "now"
+            column = max(0, self.width - 1 - round(age * self.width / self.window))
+            start = max(0, min(column - len(label) // 2, self.width - len(label)))
+            if start + len(label) < next_label:
+                ticks.append((column, start, label))
+                next_label = start
+        return ticks
+
+    def background(self):
+        cells = [" "] * self.width
+        for column, _, _ in self.ticks:
+            cells[column] = TIME_GUIDE
+        return cells
+
+    def labels(self):
+        cells = [" "] * self.width
+        for _, start, label in self.ticks:
+            cells[start:start + len(label)] = label
+        return " " * CHART_MARGIN + "".join(cells)
 
 
 def metric_scale(values, min_span, name, previous=None):
@@ -151,7 +174,9 @@ def metric_scale(values, min_span, name, previous=None):
     padding = max(min_span - (hi - lo), 0.0) / 2
     lo, hi = lo - padding, hi + padding
     if name == "interval":
-        return math.floor(lo), math.ceil(hi)
+        lo, hi = math.floor(lo), math.ceil(hi)
+        # An even exponent span gives an exact power of two on the middle row of a tall pane.
+        return lo, hi + (hi - lo) % 2
     half_span = (hi - lo) / 2
     magnitude = 10 ** math.floor(math.log10(half_span))
     step = next(magnitude * factor for factor in (1, 2, 2.5, 5, 10) if magnitude * factor >= half_span)
@@ -227,11 +252,9 @@ def chart_rows(points, grid, bounds, height, *, log2=False):
     ticks = (hi - (hi - lo) * row / (height - 1) for row in range(height))
     rows = []
     for value, cells in zip(ticks, canvas):
-        if log2:
-            value = 2.0 ** value
-        label = f"{value:.3g}" if log2 else f"{value:g}"
+        label = f"{2.0 ** value:.7g}" if log2 else f"{value:g}"
         if len(label) > TICK_WIDTH:
-            label = f"{value:.0e}"
+            label = f"2^{value:.0f}" if log2 else f"{value:.0e}"
         rows.append(f"{label:>{TICK_WIDTH}} │" + "".join(cells))
     return rows
 
@@ -245,12 +268,14 @@ def tag_panel(tag, latest, count, points, scale, grid, width, height):
         return [("  ".join((short_name(tag), age, *values)), "1")]
 
     label = f"{short_name(tag)}  {tag}"
-    separate_age = height >= 5 and height != 10
+    chart_height = 3 if height >= 14 else 2 if height >= 11 else 0
+    if not grid.ticks:
+        chart_height = 0
+    separate_age = height >= 5 and (not chart_height or height >= 3 + len(METRICS) * (1 + chart_height))
     panel = [(label if separate_age else f"{short_name(tag)}  ·  {age}  ·  {count} heard", "1")]
     if separate_age:
         when = f"{datetime.fromtimestamp(latest.epoch):%H:%M:%S}  " if latest else ""
         panel.append((f"{when}{age}  ·  {count} heard", ""))
-    chart_height = (3 if height >= 14 else 2 if height >= 10 else 0) if grid.width else 0
     for name, title, unit, decimals, _, color in METRICS:
         shown = value_text(getattr(latest, name) if latest else None, unit, decimals)
         text = f"{title:<8} {shown}"
@@ -272,6 +297,8 @@ def tag_panel(tag, latest, count, points, scale, grid, width, height):
         if chart_height:
             rows = chart_rows(series, grid, scale[name], chart_height, log2=name == "interval")
             panel.extend((row, color) for row in rows)
+    if chart_height:
+        panel.append((grid.labels(), ""))
     if latest and height - len(panel) >= 2:
         panel.append((f"{NETWORK[latest.network]} raw AD · {len(latest.raw)} B", "2"))
         raw = textwrap.wrap(latest.raw.hex(" ").upper(), width=width, break_long_words=False)
@@ -297,7 +324,7 @@ def live_rows(selected, history, received_counts, log_path, window, now, size, *
     bands = math.ceil(len(selected) / max_columns)
     light_height = 0
     if light and available > bands:
-        light_height = 3 if width > CHART_MARGIN and available >= 10 * bands + 3 else 1
+        light_height = 4 if width >= CHART_MARGIN + 3 and available >= 11 * bands + 4 else 1
     available -= light_height
     if not available:
         return [heading[:width]]
@@ -341,7 +368,12 @@ def live_rows(selected, history, received_counts, log_path, window, now, size, *
     light_lines = draw_light(light, grid, scales, light_height) if light_height else []
     rows.extend(line[:width] for line in (*light_lines, *footer))
     if color:
-        rows = [GUIDE_RUN.sub("\x1b[2m" r"\g<0>" "\x1b[22m", row) for row in rows]
+        def style_plot_run(match):
+            text = match[0]
+            intensity = 1 if text[0] in DASHES else 2
+            return f"\x1b[{intensity}m{text}\x1b[22m"
+
+        rows = [PLOT_RUN.sub(style_plot_run, row) for row in rows]
     return rows
 
 
@@ -350,11 +382,11 @@ def draw_light(feed, grid, scales, height):
     value = f"{samples[-1][2]:,.1f} lx" if samples else "—"
     observed = datetime.fromtimestamp(samples[-1][0]).strftime("%H:%M:%S.%f")[:-3] if samples else ""
     title = f"Phone light   {value}   {observed}   ·   {status}"
-    if height == 1 or not grid.width:
+    if height == 1 or not grid.ticks:
         return [title]
     points = [(epoch, lux) for epoch, _, lux in samples if grid.now - grid.window <= epoch <= grid.now]
     bounds = chart_scale(scales, "illuminance", [lux for _, lux in points], 100.0)
-    return [title, *chart_rows(points, grid, bounds, height - 1)]
+    return [title, *chart_rows(points, grid, bounds, height - 2), grid.labels()]
 
 
 def create_recording(directory, selected):

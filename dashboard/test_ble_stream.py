@@ -14,6 +14,7 @@ from . import ble_stream
 
 CURSOR_ROW = re.compile(r"\x1b\[(\d+);1H")
 CSI = re.compile(r"\x1b\[[?\d;]*[A-Za-z]")
+READING = re.compile(f"[{ble_stream.DASHES}]")
 
 
 class TerminalStreamTests(unittest.TestCase):
@@ -22,7 +23,6 @@ class TerminalStreamTests(unittest.TestCase):
         epochs = (945.913, 957.417, 974.019, 992.675)
         history = {tag: [ble_stream.Sample("hubble", epoch, 4 + i, -56 + i, 24 + i, b"")
                          for i, epoch in enumerate(epochs)]}
-        marker = re.compile(r"[⎺⎻─⎼⎽]")
 
         def signal(now):
             rows = ble_stream.live_rows([tag], history, {tag: 4}, None, 120, now,
@@ -30,7 +30,7 @@ class TerminalStreamTests(unittest.TestCase):
             rows = [CSI.sub("", row) for row in rows]
             index = next(i for i, row in enumerate(rows) if row.startswith("RSSI"))
             return sorted((match.start(), match[0]) for row in rows[index + 1:index + 4]
-                          for match in marker.finditer(row))
+                          for match in READING.finditer(row))
 
         start = signal(1000.0)
         self.assertEqual(len(start), 4)
@@ -59,9 +59,9 @@ class TerminalStreamTests(unittest.TestCase):
         summary, *rows = draw(1000)
         self.assertIn("mean 3.50", summary)
         self.assertEqual([row.split("│")[0].strip() for row in rows], ["8", "4", "2"])
-        positions = [row.split("│")[1].index("─") for row in rows]
+        positions = [row.split("│")[1].index("━") for row in rows]
         self.assertEqual(positions[0] - positions[1], positions[1] - positions[2])
-        self.assertEqual([row.count("─") for row in rows], [1, 1, 1])
+        self.assertEqual([row.count("━") for row in rows], [1, 1, 1])
         self.assertEqual(scales["interval"], (1, 3))
 
         history[tag].append(ble_stream.Sample("hubble", 1002, 0.5, -55, 24, b""))
@@ -69,6 +69,9 @@ class TerminalStreamTests(unittest.TestCase):
         self.assertEqual(scales["interval"], (-1, 3))
         draw(1200)
         self.assertEqual(scales["interval"], (-1, 3))
+        history[tag].append(ble_stream.Sample("hubble", 1201, 16, -55, 24, b""))
+        _, *rows = draw(1201)
+        self.assertEqual([row.split("│")[0].strip() for row in rows], ["32", "4", "0.5"])
         self.assertIsNone(ble_stream.chart_scale({}, "interval", [0], 1))
 
     def test_light_and_ble_share_time_columns_and_axes_hold_as_samples_expire(self):
@@ -78,7 +81,6 @@ class TerminalStreamTests(unittest.TestCase):
         light = Mock()
         light.snapshot.return_value = ("measuring", [(988, "phone", 1000)])
         scales = {}
-        dash = re.compile(r"[⎺⎻─⎼⎽]")
 
         def draw(now):
             rows = ble_stream.live_rows([tag], history, {tag: 2}, None, 120, now,
@@ -88,7 +90,7 @@ class TerminalStreamTests(unittest.TestCase):
         rows = draw(1000)
         def plot_x(label, height):
             i = next(i for i, row in enumerate(rows) if row.startswith(label))
-            return sorted(match.start() for line in rows[i + 1:i + 1 + height] for match in dash.finditer(line))
+            return sorted(match.start() for line in rows[i + 1:i + 1 + height] for match in READING.finditer(line))
 
         self.assertEqual(plot_x("RSSI", 3)[-1:], plot_x("Phone light", 2))
         self.assertEqual(plot_x("Temp", 3), plot_x("RSSI", 3))
@@ -104,7 +106,7 @@ class TerminalStreamTests(unittest.TestCase):
         self.assertLessEqual(scales["rssi"][0], -115)
         self.assertGreaterEqual(scales["rssi"][1], before[1])
 
-    def test_time_guides_scroll_with_readings_in_ble_and_empty_light_plots(self):
+    def test_time_guides_and_labels_stay_fixed_while_bold_readings_scroll(self):
         tag = "Hagalu-002"
         history = {tag: [ble_stream.Sample("hubble", 980, 4, -50, 24, b"")]}
         light = Mock()
@@ -117,27 +119,32 @@ class TerminalStreamTests(unittest.TestCase):
                                            os.terminal_size((90, 30)), light=light)
             self.assertTrue(any("\x1b[2m┊\x1b[22m" in row for row in rows))
             rssi = next(i for i, row in enumerate(rows) if "RSSI" in row)
-            self.assertRegex(rows[rssi + 2], r"\x1b\[2m[┄┼]+\x1b\[22m─")
+            self.assertRegex(rows[rssi + 2], r"\x1b\[2m[┄┼]+\x1b\[22m\x1b\[1m━\x1b\[22m")
             rows = [CSI.sub("", row) for row in rows]
             light_title = next(i for i, row in enumerate(rows) if row.startswith("Phone light"))
             guides = [match.start() for match in re.finditer("┊", rows[light_title + 1])]
-            self.assertEqual(len(guides), 6)
+            self.assertEqual(len(guides), 7)
             self.assertEqual(guides, [match.start() for match in re.finditer("┊", rows[light_title + 2])])
+            axis = rows[light_title + 3]
+            temp = next(i for i, row in enumerate(rows) if row.startswith("Temp"))
+            self.assertEqual(rows[temp + 4].rstrip(), axis.rstrip())
+            self.assertEqual(axis.index("−120s"), guides[0])
+            self.assertEqual(axis.index("−60s") + 2, guides[3])
+            self.assertEqual(axis.index("now") + 2, guides[-1])
             chart = rows[rssi + 1:rssi + 4]
-            row = next(row for row in chart if "─" in row)
-            sample = row.index("─")
-            self.assertEqual(sample, guides[-2])  # 980 is the second most recent clock guide.
+            sample = chart[1].index("━")
             for line in chart:
-                self.assertEqual([i for i, cell in enumerate(line) if cell in "┼─"], guides)
+                crossings = [i for i, cell in enumerate(line) if cell == "┼"]
+                self.assertEqual(crossings, [i for i in guides if line[i] != "━"])
                 self.assertIn("┄", line)
-                self.assertNotIn(" ", line[ble_stream.CHART_MARGIN:])
-            return guides, sample
+            return guides, axis, sample
 
-        start, sample = draw(1002)
-        shifted, new_sample = draw(1006)
-        movement = sample - new_sample
-        self.assertGreater(movement, 0)
-        self.assertEqual(shifted, [column - movement for column in start])
+        guides, axis, sample = draw(1000)
+        self.assertEqual(sample, guides[-2])  # At 1000, reading 980 sits on the 20-second guide.
+        next_guides, next_axis, next_sample = draw(1004)
+        self.assertEqual(next_guides, guides)
+        self.assertEqual(next_axis, axis)
+        self.assertLess(next_sample, sample)
 
     def test_live_screen_repaints_in_place_when_ssh_pty_resizes(self):
         tags = ["Hagalu-002", "Hagalu-003", "Hagalu-004", "Hagalu-006"]
@@ -197,3 +204,4 @@ class TerminalStreamTests(unittest.TestCase):
                 self.assertIn(tag, frame)
         self.assertIn("mean", frames[0][2])
         self.assertIn("dBm", frames[0][2])
+        self.assertRegex(frames[3][2], r"−\d+s +now")
