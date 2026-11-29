@@ -100,6 +100,38 @@ class TerminalStreamTests(unittest.TestCase):
         self.assertLessEqual(scales["rssi"][0], -115)
         self.assertGreaterEqual(scales["rssi"][1], before[1])
 
+    def test_time_guides_scroll_with_readings_in_ble_and_empty_light_plots(self):
+        tag = "Hagalu-002"
+        history = {tag: [ble_stream.Sample("hubble", 980, 4, -50, 24, b"")]}
+        light = Mock()
+        light.snapshot.return_value = ("waiting", [])
+
+        def draw(now):
+            with patch.dict(os.environ):
+                os.environ.pop("NO_COLOR", None)
+                rows = ble_stream.live_rows([tag], history, {tag: 1}, None, 120, now,
+                                           os.terminal_size((90, 30)), light=light)
+            self.assertTrue(any("\x1b[2m┊\x1b[22m" in row for row in rows))
+            rows = [CSI.sub("", row) for row in rows]
+            signal = next(i for i, row in enumerate(rows) if row.startswith("RSSI"))
+            light_title = next(i for i, row in enumerate(rows) if row.startswith("Phone light"))
+            guides = [match.start() for match in re.finditer("┊", rows[light_title + 1])]
+            self.assertEqual(len(guides), 6)
+            self.assertEqual(guides, [match.start() for match in re.finditer("┊", rows[light_title + 2])])
+            chart = rows[signal + 1:signal + 4]
+            row = next(row for row in chart if "─" in row)
+            sample = row.index("─")
+            self.assertEqual(sample, guides[-2])  # 980 is the second most recent clock guide.
+            for line in chart:
+                self.assertEqual([i for i, cell in enumerate(line) if cell in "┊─"], guides)
+            return guides, sample
+
+        start, sample = draw(1002)
+        shifted, new_sample = draw(1006)
+        movement = sample - new_sample
+        self.assertGreater(movement, 0)
+        self.assertEqual(shifted, [column - movement for column in start])
+
     def test_live_screen_repaints_in_place_when_ssh_pty_resizes(self):
         tags = ["Hagalu-002", "Hagalu-003", "Hagalu-004", "Hagalu-006"]
         frames = []
