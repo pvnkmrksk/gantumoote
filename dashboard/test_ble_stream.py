@@ -92,6 +92,10 @@ class TerminalStreamTests(unittest.TestCase):
 
         self.assertEqual(plot_x("RSSI", 3)[-1:], plot_x("Phone light", 2))
         self.assertEqual(plot_x("Temp", 3), plot_x("RSSI", 3))
+        light_title = next(i for i, row in enumerate(rows) if row.startswith("Phone light"))
+        for line in rows[light_title + 1:light_title + 3]:
+            self.assertIn("┄", line)
+            self.assertIn("┼", line)
         before = scales["rssi"]
         draw(1031)
         self.assertEqual(before, scales["rssi"])
@@ -112,18 +116,21 @@ class TerminalStreamTests(unittest.TestCase):
                 rows = ble_stream.live_rows([tag], history, {tag: 1}, None, 120, now,
                                            os.terminal_size((90, 30)), light=light)
             self.assertTrue(any("\x1b[2m┊\x1b[22m" in row for row in rows))
+            rssi = next(i for i, row in enumerate(rows) if "RSSI" in row)
+            self.assertRegex(rows[rssi + 2], r"\x1b\[2m[┄┼]+\x1b\[22m─")
             rows = [CSI.sub("", row) for row in rows]
-            signal = next(i for i, row in enumerate(rows) if row.startswith("RSSI"))
             light_title = next(i for i, row in enumerate(rows) if row.startswith("Phone light"))
             guides = [match.start() for match in re.finditer("┊", rows[light_title + 1])]
             self.assertEqual(len(guides), 6)
             self.assertEqual(guides, [match.start() for match in re.finditer("┊", rows[light_title + 2])])
-            chart = rows[signal + 1:signal + 4]
+            chart = rows[rssi + 1:rssi + 4]
             row = next(row for row in chart if "─" in row)
             sample = row.index("─")
             self.assertEqual(sample, guides[-2])  # 980 is the second most recent clock guide.
             for line in chart:
-                self.assertEqual([i for i, cell in enumerate(line) if cell in "┊─"], guides)
+                self.assertEqual([i for i, cell in enumerate(line) if cell in "┼─"], guides)
+                self.assertIn("┄", line)
+                self.assertNotIn(" ", line[ble_stream.CHART_MARGIN:])
             return guides, sample
 
         start, sample = draw(1002)

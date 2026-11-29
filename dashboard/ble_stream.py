@@ -107,7 +107,10 @@ METRICS = (
 TICK_WIDTH = 7
 CHART_MARGIN = TICK_WIDTH + 2
 DASHES = "⎺⎻─⎼⎽"
-GRIDLINE = "┊"
+TIME_GUIDE = "┊"
+VALUE_GUIDE = "┄"
+GUIDE_CROSSING = "┼"
+GUIDE_RUN = re.compile(f"[{TIME_GUIDE}{VALUE_GUIDE}{GUIDE_CROSSING}]+")
 
 
 @dataclass(frozen=True)
@@ -135,7 +138,7 @@ class TimeGrid:
         magnitude = 10 ** max(0, math.floor(math.log10(target)))
         step = next(factor * magnitude for factor in (1, 2, 3, 5, 6, 10) if factor * magnitude >= target)
         first = math.ceil((self.now - self.window) / step) * step
-        ticks = ((epoch, GRIDLINE) for epoch in range(first, math.floor(self.now) + 1, step))
+        ticks = ((epoch, TIME_GUIDE) for epoch in range(first, math.floor(self.now) + 1, step))
         return [cell or " " for cell in self.readings(ticks)]
 
 
@@ -214,7 +217,8 @@ def chart_rows(points, grid, bounds, height, *, log2=False):
     lo, hi = bounds
     levels = (height - 1) * len(DASHES)
     center = len(DASHES) // 2
-    canvas = [background.copy() for _ in range(height)]
+    guide_row = [GUIDE_CROSSING if cell == TIME_GUIDE else VALUE_GUIDE for cell in background]
+    canvas = [guide_row.copy() for _ in range(height)]
     for column, value in enumerate(grid.readings(points)):
         if value is not None:
             level = round(levels * (hi - value) / (hi - lo))
@@ -337,7 +341,7 @@ def live_rows(selected, history, received_counts, log_path, window, now, size, *
     light_lines = draw_light(light, grid, scales, light_height) if light_height else []
     rows.extend(line[:width] for line in (*light_lines, *footer))
     if color:
-        rows = [row.replace(GRIDLINE, f"\x1b[2m{GRIDLINE}\x1b[22m") for row in rows]
+        rows = [GUIDE_RUN.sub("\x1b[2m" r"\g<0>" "\x1b[22m", row) for row in rows]
     return rows
 
 
