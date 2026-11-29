@@ -269,6 +269,20 @@ dashboard/.venv/bin/python -m dashboard.setup_apple
 Fix the absolute paths in `cloudflared.yml` if the checkout moved, and start only one host. Each backup
 adds a few hundred KiB to the repository's history; squash it if it ever grows large.
 
+## Tracker share links
+
+Sign in and open **Devices & connections → Tracker share links**. Pick one tracker
+and the first day the recipient may see. Access starts at midnight in the Pi’s
+time zone and includes future sightings. Copy the new link while it is visible.
+Anyone with the link can open that tracker's read-only map until you revoke the
+link on the same page. Recipients can tap sightings to see the time, reported
+location accuracy and temperature when available.
+
+The dashboard stores each link's digest and scope in
+`dashboard/data/secrets/tracker-shares.sqlite3` (or the equivalent under
+`GANTU_DASHBOARD_DATA`). Do not commit this database or the links. The dashboard
+access code stays with the owner.
+
 ## Flash history and Pi BLE
 
 Sign in with the normal dashboard access code and open **Devices & connections → Flash history & Pi BLE**.

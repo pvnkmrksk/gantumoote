@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tracker share links · Gantumoote</title>
+<link rel="stylesheet" href="/shares/style.css"><script src="/shares/admin.js" defer></script></head>
+<body class="share-admin"><main>
+<a href="/">Back to dashboard</a>
+<h1>Tracker share links</h1>
+<p>Give someone read-only access to a single tracker from a date you choose. Anyone with the link can view it until you revoke access.</p>
+<form id="share-form">
+<label for="tracker">Tracker</label><select id="tracker" required></select>
+<label for="start">First day of sightings <small>(midnight on the dashboard host)</small></label>
+<input id="start" type="date" required>
+<button type="submit" id="create" disabled>Create link</button>
+</form>
+<p id="message" role="status"></p>
+<section id="new-link" hidden>
+<label for="link">Share link</label><input id="link" readonly>
+<button id="copy" type="button">Copy link</button>
+<small>Copy it now. You can revoke it from this page later.</small>
+</section>
+<h2>Active links</h2><ul id="active"></ul>
+</main></body>
+</html>

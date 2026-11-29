@@ -199,7 +199,20 @@ function setImmersive(on, moveFocus = false) {
     if (moveFocus) (on ? $('showControls') : $('immersive')).focus();
     applyPadding(true);
 }
-let tapTimer;map.on('click',e=>{if(map.getLayer('walk-dots')&&map.queryRenderedFeatures(e.point,{layers:['walk-dots']}).length)return;clearTimeout(tapTimer);tapTimer=setTimeout(()=>setImmersive(!immersive()),260)});map.on('dblclick',()=>clearTimeout(tapTimer));
+let tapTimer;
+map.on('click', event => {
+    clearTimeout(tapTimer);
+    const hit = mapView.markerNear(map, event.point, mapView.tapRadius(event));
+    const index = hit ? visible.findIndex(report => report.id === hit.properties.id) : -1;
+    if (index >= 0) {
+        state.follow = false;
+        if (immersive()) setImmersive(false);
+        select(index);
+        return;
+    }
+    tapTimer = setTimeout(() => setImmersive(!immersive()), 260);
+});
+map.on('dblclick', () => clearTimeout(tapTimer));
 $('immersive').onclick = () => setImmersive(true, true);
 $('showControls').onclick = () => setImmersive(false, true);
 document.addEventListener('keydown', event => {
@@ -213,64 +226,25 @@ let mapInteractionsInstalled=false;
 // Temperature from the tag's Find My status byte, decoded by the server for tags that send it.
 function tempText(r){return r&&r.temp_c!=null?r.temp_c.toFixed(1)+' °C':''}
 let hoverTip=null;
-function showTip(e){const f=e.features?.[0];const r=f&&visible.find(x=>x.id===f.properties.id);if(!r)return hideTip();const box=document.createElement('div');box.className='tip-body';if(r.temp_c!=null){const t=document.createElement('strong');t.textContent=tempText(r);box.append(t)}const m=document.createElement('span');m.textContent=`${clock(r.timestamp)} · ±${r.accuracy_m} m`;box.append(m);hoverTip??=new maplibregl.Popup({closeButton:false,closeOnClick:false,offset:12,className:'hover-tip',maxWidth:'none'});hoverTip.setLngLat(f.geometry.coordinates).setDOMContent(box).addTo(map)}
+function showTip(f){const r=f&&visible.find(x=>x.id===f.properties.id);if(!r)return hideTip();const box=document.createElement('div');box.className='tip-body';if(r.temp_c!=null){const t=document.createElement('strong');t.textContent=tempText(r);box.append(t)}const m=document.createElement('span');m.textContent=`${clock(r.timestamp)} · ±${r.accuracy_m} m`;box.append(m);hoverTip??=new maplibregl.Popup({closeButton:false,closeOnClick:false,offset:12,className:'hover-tip',maxWidth:'none'});hoverTip.setLngLat(f.geometry.coordinates).setDOMContent(box).addTo(map)}
 function hideTip(){hoverTip?.remove()}
 function installLayers() {
-    if (map.getSource('walk-points')) return;
-    const painted = mapMode === 'watercolor';
-    for (const id of ['walk-points', 'walk-route', 'walk-accuracy', 'walk-latest']) {
-        map.addSource(id, {type:'geojson', data:fc([])});
-    }
-    map.addLayer({id:'walk-accuracy-fill', type:'fill', source:'walk-accuracy',
-        paint:{'fill-color':['get','color'], 'fill-opacity':['get','opacity']}});
-    map.addLayer({id:'walk-accuracy-line', type:'line', source:'walk-accuracy',
-        filter:['==',['get','edge'],true],
-        paint:{'line-color':['get','color'], 'line-width':painted ? .8 : 1.2, 'line-opacity':painted ? .58 : .72}});
-    const routeLayout = {'line-join':'round', 'line-cap':'round'};
-    if (painted) {
-        map.addLayer({id:'walk-route-wash', type:'line', source:'walk-route', layout:routeLayout,
-            paint:{'line-color':'#8f6174', 'line-width':8, 'line-opacity':.10, 'line-blur':3.1}});
-    }
-    map.addLayer({id:'walk-route-line', type:'line', source:'walk-route', layout:routeLayout,
-        paint:{'line-color':painted ? '#69485f' : ['get','color'], 'line-width':painted ? 3.2 : 2.6,
-             'line-opacity':.89, ...(painted ? {'line-dasharray':[.06, 2.85]} : {})}});
-    map.addLayer({id:'walk-latest-halo', type:'circle', source:'walk-latest',
-        paint:{'circle-radius':painted ? 17 : 11, 'circle-color':['get','color'],
-            'circle-opacity':painted ? .25 : .18, 'circle-blur':painted ? .72 : .30}});
-    if (painted) {
-        map.addLayer({id:'walk-point-wash', type:'circle', source:'walk-points',
-            paint:{'circle-radius':9, 'circle-color':['get','color'], 'circle-opacity':.27, 'circle-blur':.78}});
-    }
-    map.addLayer({id:'walk-dots',type:'circle',source:'walk-points',
-        paint:{'circle-radius':4, 'circle-color':['get','color'], 'circle-stroke-color':'#fff', 'circle-stroke-width':1}});
-    if (painted) {
-        map.addImage('walk-step-left', mapView.trailStamp(-1), {pixelRatio:2});
-        map.addImage('walk-step-right', mapView.trailStamp(1), {pixelRatio:2});
-        map.addImage('walk-ink-cross', mapView.trailStamp(0), {pixelRatio:2});
-        map.addLayer({id:'walk-footprints', type:'symbol', source:'walk-points',
-            layout:{'icon-image':['get','step'], 'icon-size':.96, 'icon-padding':3, 'icon-rotation-alignment':'viewport'}});
-        map.addLayer({id:'walk-waypoint', type:'symbol', source:'walk-points',
-            layout:{'icon-image':'walk-ink-cross', 'icon-allow-overlap':true}});
-    }
+    mapView.installTrailLayers(map, mapMode === 'watercolor');
     if (!mapInteractionsInstalled) {
-        map.on('click','walk-dots',e=>{const id=e.features?.[0]?.properties?.id;const i=visible.findIndex(r=>r.id===id);if(i>=0){state.follow=false;select(i,true)}});
-        map.on('mouseenter','walk-dots',()=>map.getCanvas().style.cursor='pointer');
-        map.on('mousemove','walk-dots',showTip);
-        map.on('mouseleave','walk-dots',()=>{map.getCanvas().style.cursor='';hideTip()});
+        map.on('mousemove', event => {
+            const hit = mapView.markerNear(map, event.point, 12);
+            map.getCanvas().style.cursor = hit ? 'pointer' : '';
+            showTip(hit);
+        });
+        map.getCanvas().addEventListener('mouseleave', () => {
+            map.getCanvas().style.cursor = '';
+            hideTip();
+        });
         mapInteractionsInstalled = true;
     }
 }
 
-function circle(report, fraction=1, ripple=0) {
-    const coords = [], radius = Math.max(1, report.accuracy_m) * fraction;
-    for (let i=0; i<=64; i++) {
-        const angle = i / 64 * Math.PI * 2;
-        const reach = radius * (ripple ? 1 + .09*Math.sin(angle*3+ripple) + .07*Math.cos(angle*5-ripple) : 1);
-        coords.push([report.longitude + Math.cos(angle)*reach/(111320*Math.cos(report.latitude*Math.PI/180)),
-            report.latitude + Math.sin(angle)*reach/111320]);
-    }
-    return {type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[coords]}};
-}
+
 const trackerPins = new Map();
 
 function groupSightings() {
@@ -346,9 +320,10 @@ function drawMap() {
     const overview = inOverview();
     const showHistory = !overview || state.trails;
     const plotted = showHistory ? visible : [...new Set([...latest, current].filter(Boolean))];
-    map.getSource('walk-points').setData(fc(plotted.map((sighting, index) =>
+    const marks = new Map(groups.flatMap(group => [...mapView.trailMarks(group, state.gap)]));
+    map.getSource('walk-points').setData(fc(plotted.map(sighting =>
         markerFeature(sighting, {id: sighting.id, time: sighting.time,
-            color: T.color(ageProgress(sighting), palette()), step:index%2?'walk-step-left':'walk-step-right'})
+            color: T.color(ageProgress(sighting), palette()), ...marks.get(sighting.id)})
     )));
     map.getSource('walk-latest').setData(fc(state.points ? latest.map(sighting =>
         markerFeature(sighting, {color: overview ? trackerPinColor(sighting) : T.color(1, palette())})
@@ -357,10 +332,10 @@ function drawMap() {
         gap: state.gap, smooth: state.smooth, median: state.median, palette: palette(),
         first: visible[0]?.time, last: visible.at(-1)?.time,
     };
-    map.getSource('walk-route').setData(fc(state.route && showHistory ?
-        groups.flatMap(group => T.routeFeatures(group, routeOptions)) : []));
+    const route = state.route && showHistory ? groups.flatMap(group => T.routeFeatures(group, routeOptions)) : [];
+    map.getSource('walk-route').setData(fc(mapMode === 'watercolor' ? mapView.wavyRoutes(route) : route));
     const accuracy = state.circle && current
-        ? mapView.accuracy(current, T.color(ageProgress(current), palette()), circle, mapMode === 'watercolor') : [];
+        ? mapView.accuracy(current, T.color(ageProgress(current), palette()), mapMode === 'watercolor') : [];
     map.getSource('walk-accuracy').setData(fc(accuracy));
     const selectedPoint = ['==', ['get', 'id'], current?.id || ''];
     if (map.getLayer('walk-point-wash')) {

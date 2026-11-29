@@ -21,7 +21,6 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 from cryptography.hazmat.primitives import serialization
@@ -33,6 +32,7 @@ from .ble import reception_history
 from .ble_day import match_events, matches_csv
 from .guide_view import guide_html, GUIDES
 from .portal import ALL_TRACKERS, ClosingConnection, Portal
+from .shares import ShareRoutes, Shares
 from .settings import DATA, HERE, LOCAL_URL, PRIVATE, PUSH_DB, public_url, write_private
 
 COOKIE_NAME = "gantu_session"
@@ -65,6 +65,7 @@ class Dashboard(ThreadingHTTPServer):
         self.login_failures = OrderedDict()
         self.login_lock = threading.Lock()
         PRIVATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.shares = Shares(PRIVATE / "tracker-shares.sqlite3")
         access_file = PRIVATE / "access-code.txt"
         if not access_file.is_file():
             write_private(access_file, secrets.token_urlsafe(32).encode() + b"\n")
@@ -136,7 +137,8 @@ class Dashboard(ThreadingHTTPServer):
         return delivered
 
 
-class Handler(BaseHTTPRequestHandler):
+class Handler(ShareRoutes, BaseHTTPRequestHandler):
+    share_root = HERE
     server_version = "Gantumoote"
     sys_version = ""
 
@@ -168,11 +170,15 @@ class Handler(BaseHTTPRequestHandler):
     def authorized(self):
         if self.bearer():
             return True
+        value = self.cookie_value(COOKIE_NAME)
+        return hmac.compare_digest(value.encode(), self.server.session.encode())
+
+    def cookie_value(self, name):
         try:
-            cookie = SimpleCookie(self.headers.get("Cookie", "")).get(COOKIE_NAME)
+            cookie = SimpleCookie(self.headers.get("Cookie", "")).get(name)
         except CookieError:
-            return False
-        return cookie is not None and hmac.compare_digest(cookie.value.encode(), self.server.session.encode())
+            return ""
+        return cookie.value if cookie else ""
 
     def appearance(self):
         try:
@@ -193,6 +199,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         path = url.path
+        if path == "/shared" or path.startswith("/shared/"):
+            return self.share_get(path)
         if path == "/manifest.json":
             return self.send(
                 200,
@@ -230,17 +238,10 @@ class Handler(BaseHTTPRequestHandler):
             )
             page = (HERE / "ui.html").read_text().replace("__BOOT_JSON__", boot)
             return self.send(200, page, "text/html; charset=utf-8")
+        if path == "/shares" or path.startswith("/shares/"):
+            return self.share_admin_get(path)
         if path.startswith(watercolor.PREFIX):
-            tile = watercolor.coordinates(path)
-            if tile is None:
-                return self.send(404, {})
-            try:
-                image = watercolor.load_tile(*tile)
-            except HTTPError as error:
-                return self.send(404 if error.code == 404 else 502, {})
-            except (OSError, ValueError):
-                return self.send(502, {})
-            return self.send(200, image, "image/jpeg", cache_control="private, max-age=604800")
+            return self.watercolor_tile(path)
         if path == "/flash":
             return self.send(200, flash.page(DATA, appearance=self.appearance()), "text/html; charset=utf-8", {
                 "Content-Security-Policy": "default-src 'none'; style-src 'self'; base-uri 'none'; frame-ancestors 'none'",
@@ -387,6 +388,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if path == "/shared/session":
+            return self.share_post(path)
+        if path in ("/shares/issue", "/shares/revoke"):
+            if not self.authorized():
+                return self.send(401, {"error": "Sign in required"})
+            return self.share_post(path)
         if path == "/session":
             if not self.bearer():
                 if self.server.login_limited(self.login_client()):
