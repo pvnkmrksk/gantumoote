@@ -150,23 +150,29 @@ function installLayers() {
     const routeLayout = {'line-join':'round', 'line-cap':'round'};
     if (painted) {
         map.addLayer({id:'walk-route-wash', type:'line', source:'walk-route', layout:routeLayout,
-            paint:{'line-color':['get','color'], 'line-width':8, 'line-opacity':.14, 'line-blur':2.8}});
+            paint:{'line-color':'#8f6174', 'line-width':8, 'line-opacity':.10, 'line-blur':3.1}});
     }
     map.addLayer({id:'walk-route-line', type:'line', source:'walk-route', layout:routeLayout,
-        paint:{'line-color':['get','color'], 'line-width':painted ? 2.15 : 2.6, 'line-opacity':.89,
-             ...(painted ? {'line-dasharray':[1.25, 2.25]} : {})}});
+        paint:{'line-color':painted ? '#69485f' : ['get','color'], 'line-width':painted ? 3.2 : 2.6,
+             'line-opacity':.89, ...(painted ? {'line-dasharray':[.06, 2.85]} : {})}});
     map.addLayer({id:'walk-latest-halo', type:'circle', source:'walk-latest',
         paint:{'circle-radius':painted ? 17 : 11, 'circle-color':['get','color'],
             'circle-opacity':painted ? .25 : .18, 'circle-blur':painted ? .72 : .30}});
     if (painted) {
         map.addLayer({id:'walk-point-wash', type:'circle', source:'walk-points',
             paint:{'circle-radius':9, 'circle-color':['get','color'], 'circle-opacity':.27, 'circle-blur':.78}});
-        map.addImage('walk-footprint', mapView.footprint(), {pixelRatio:2});
-        map.addLayer({id:'walk-footprints', type:'symbol', source:'walk-points',
-            layout:{'icon-image':'walk-footprint', 'icon-size':.9, 'icon-padding':4, 'icon-rotation-alignment':'map'}});
     }
     map.addLayer({id:'walk-dots',type:'circle',source:'walk-points',
         paint:{'circle-radius':4, 'circle-color':['get','color'], 'circle-stroke-color':'#fff', 'circle-stroke-width':1}});
+    if (painted) {
+        map.addImage('walk-step-left', mapView.trailStamp(-1), {pixelRatio:2});
+        map.addImage('walk-step-right', mapView.trailStamp(1), {pixelRatio:2});
+        map.addImage('walk-ink-cross', mapView.trailStamp(0), {pixelRatio:2});
+        map.addLayer({id:'walk-footprints', type:'symbol', source:'walk-points',
+            layout:{'icon-image':['get','step'], 'icon-size':.96, 'icon-padding':3, 'icon-rotation-alignment':'viewport'}});
+        map.addLayer({id:'walk-waypoint', type:'symbol', source:'walk-points',
+            layout:{'icon-image':'walk-ink-cross', 'icon-allow-overlap':true}});
+    }
     if (!mapInteractionsInstalled) {
         map.on('click','walk-dots',e=>{const id=e.features?.[0]?.properties?.id;const i=visible.findIndex(r=>r.id===id);if(i>=0){state.follow=false;select(i,true)}});
         map.on('mouseenter','walk-dots',()=>map.getCanvas().style.cursor='pointer');
@@ -176,8 +182,17 @@ function installLayers() {
     }
 }
 
-function circle(r,fraction=1){const coords=[],radius=Math.max(1,r.accuracy_m)*fraction;for(let i=0;i<=64;i++){const t=i/64*Math.PI*2;coords.push([r.longitude+Math.cos(t)*radius/(111320*Math.cos(r.latitude*Math.PI/180)),r.latitude+Math.sin(t)*radius/111320])}return {type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[coords]}}}
-function drawMap(){updateLegend();$('journeyMode').textContent=state.smooth?'Journey · median '+state.median:'Explore your journey';if(!mapReady||!map.getSource('walk-points'))return;map.getSource('walk-points').setData(fc(visible.map(r=>({type:'Feature',properties:{id:r.id,time:r.time,color:T.color(ageProgress(r),palette())},geometry:{type:'Point',coordinates:[r.longitude,r.latitude]}}))));const newest=visible.at(-1);map.getSource('walk-latest').setData(fc(newest&&state.points?[{type:'Feature',properties:{color:T.color(1,palette())},geometry:{type:'Point',coordinates:[newest.longitude,newest.latitude]}}]:[]));map.getSource('walk-route').setData(fc(state.route?T.routeFeatures(visible,{gap:state.gap,smooth:state.smooth,median:state.median,palette:palette()}):[]));const r=visible[selected];const accuracy=r&&state.circle?mapView.accuracy(r,T.color(ageProgress(r),palette()),circle,mapMode==='watercolor'):[];map.getSource('walk-accuracy').setData(fc(accuracy));const selectedPoint=['==',['get','id'],r?.id||''];const painted=mapMode==='watercolor';if(map.getLayer('walk-point-wash')){for(const id of ['walk-point-wash','walk-footprints'])map.setLayoutProperty(id,'visibility',state.points?'visible':'none');map.setFilter('walk-footprints',['!',selectedPoint]);}map.setPaintProperty('walk-dots','circle-opacity',['case',selectedPoint,1,painted?.24:1]);map.setPaintProperty('walk-dots','circle-stroke-opacity',['case',selectedPoint,1,painted?.30:1]);map.setLayoutProperty('walk-dots','visibility',state.points?'visible':'none');map.setPaintProperty('walk-dots','circle-radius',['case',['==',['get','id'],r?.id||''],7,4]);map.setPaintProperty('walk-dots','circle-stroke-color',['case',['==',['get','id'],r?.id||''],state.mode==='street'&&state.theme==='dark'?'#ddf0fc':'#28334c',state.mode==='watercolor'?'#fbf4e7':'#ffffff']);map.setPaintProperty('walk-dots','circle-stroke-width',['case',['==',['get','id'],r?.id||''],2,1]);$('map').dataset.smoothing=String(state.smooth);$('map').dataset.palette=palette()}
+function circle(report, fraction=1, ripple=0) {
+    const coords = [], radius = Math.max(1, report.accuracy_m) * fraction;
+    for (let i=0; i<=64; i++) {
+        const angle = i / 64 * Math.PI * 2;
+        const reach = radius * (ripple ? 1 + .09*Math.sin(angle*3+ripple) + .07*Math.cos(angle*5-ripple) : 1);
+        coords.push([report.longitude + Math.cos(angle)*reach/(111320*Math.cos(report.latitude*Math.PI/180)),
+            report.latitude + Math.sin(angle)*reach/111320]);
+    }
+    return {type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[coords]}};
+}
+function drawMap(){updateLegend();$('journeyMode').textContent=state.smooth?'Journey · median '+state.median:'Explore your journey';if(!mapReady||!map.getSource('walk-points'))return;map.getSource('walk-points').setData(fc(visible.map((r,i)=>({type:'Feature',properties:{id:r.id,time:r.time,color:T.color(ageProgress(r),palette()),step:i%2?'walk-step-left':'walk-step-right'},geometry:{type:'Point',coordinates:[r.longitude,r.latitude]}}))));const newest=visible.at(-1);map.getSource('walk-latest').setData(fc(newest&&state.points?[{type:'Feature',properties:{color:T.color(1,palette())},geometry:{type:'Point',coordinates:[newest.longitude,newest.latitude]}}]:[]));map.getSource('walk-route').setData(fc(state.route?T.routeFeatures(visible,{gap:state.gap,smooth:state.smooth,median:state.median,palette:palette()}):[]));const r=visible[selected];const accuracy=r&&state.circle?mapView.accuracy(r,T.color(ageProgress(r),palette()),circle,mapMode==='watercolor'):[];map.getSource('walk-accuracy').setData(fc(accuracy));const selectedPoint=['==',['get','id'],r?.id||''];const painted=mapMode==='watercolor';if(map.getLayer('walk-point-wash')){for(const id of ['walk-point-wash','walk-footprints','walk-waypoint'])map.setLayoutProperty(id,'visibility',state.points?'visible':'none');map.setFilter('walk-footprints',['!',selectedPoint]);map.setFilter('walk-waypoint',selectedPoint);}map.setPaintProperty('walk-dots','circle-opacity',painted?.12:1);map.setPaintProperty('walk-dots','circle-stroke-opacity',painted?.12:1);map.setLayoutProperty('walk-dots','visibility',state.points?'visible':'none');map.setPaintProperty('walk-dots','circle-radius',['case',['==',['get','id'],r?.id||''],7,4]);map.setPaintProperty('walk-dots','circle-stroke-color',['case',['==',['get','id'],r?.id||''],state.mode==='street'&&state.theme==='dark'?'#ddf0fc':'#28334c',state.mode==='watercolor'?'#fbf4e7':'#ffffff']);map.setPaintProperty('walk-dots','circle-stroke-width',['case',['==',['get','id'],r?.id||''],2,1]);$('map').dataset.smoothing=String(state.smooth);$('map').dataset.palette=palette()}
 
 function fit(animate=true){if(!visible.length)return;if(!mapReady){pendingCamera='fit';return;}const b=new maplibregl.LngLatBounds();visible.forEach(r=>b.extend([r.longitude,r.latitude]));map.fitBounds(b,{padding:28,maxZoom:17,duration:animate?600:0})}
 function bounds(){const data=archive.reports,t=Date.now();let start=data[0]?.time||t-3600000,end=Math.max(start+1,data.at(-1)?.time||t);if(['15','60','180'].includes(state.window)){end=t;start=t-Number(state.window)*60000}else if(state.window==='today'){const d=new Date();d.setHours(0,0,0,0);start=+d;end=t}else if(state.window==='custom'){start=state.from?Date.parse(state.from):start;end=state.to?Date.parse(state.to):end}if(end<=start)end=start+1;return {start,end,from:start+(end-start)*state.lo/1000,to:start+(end-start)*state.hi/1000}}
