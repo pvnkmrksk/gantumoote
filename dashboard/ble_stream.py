@@ -26,6 +26,7 @@ from . import ble
 from .ble_plot import PlotUpdates, latest_recording, render_recording
 from .diagnostics import Heartbeat
 from .flash import NETWORK, TAG, read_json, records
+from .hubble_ble import TEMP_UNIT, parse_sensors
 from .phyphox import LightClient, LightFeed, timestamp
 from .settings import DATA, REGISTRY
 
@@ -76,7 +77,7 @@ def temperature(entry, network, payload):
     if network == "findmy" and (entry.get("findmy_temp") or entry.get("telemetry") == "findmy-temperature"):
         return int.from_bytes(payload[2:3], signed=True) / 2
     if network == "hubble" and len(payload) == 7:
-        return int.from_bytes(payload[1:3], "little", signed=True) * entry.get("hubble_unit", 0.01)
+        return parse_sensors(payload, entry.get("hubble_unit", TEMP_UNIT))["temp_c"]
     return None
 
 
@@ -88,6 +89,8 @@ class Sample:
     rssi: int | None
     temp: float | None
     raw: bytes
+    vcc: float | None = None
+    adv_count: int | None = None
 
 
 def interval_between(previous, current):
@@ -259,23 +262,37 @@ def chart_rows(points, grid, bounds, height, *, log2=False):
     return rows
 
 
-def tag_panel(tag, latest, count, points, scale, grid, width, height):
+def tag_panel(tag, latest, count, points, scale, grid, width, height, *, hubble=None):
     now = grid.now
     age = f"{max(0, int(now - latest.epoch))}s ago" if latest else "Waiting"
-    if height < 4:
+    hubble_line = None
+    if hubble:
+        elapsed = max(0, int(now - hubble.epoch))
+        hubble_line = f"Hubble {hubble.vcc:.3f} V · {hubble.temp:.1f} °C · #{hubble.adv_count} · {elapsed}s ago"
+    content_height = height - bool(hubble_line)
+    if content_height < 4:
+        if hubble_line and height == 1:
+            return [(f"{short_name(tag)}  {hubble_line}", "1")]
         values = (value_text(getattr(latest, metric), unit, decimals)
                   for metric, _, unit, decimals, _, _ in METRICS) if latest else ()
-        return [("  ".join((short_name(tag), age, *values)), "1")]
+        panel = [("  ".join((short_name(tag), age, *values)), "1")]
+        if hubble_line:
+            panel.append((hubble_line, "32"))
+        return panel
 
     label = f"{short_name(tag)}  {tag}"
-    chart_height = 3 if height >= 14 else 2 if height >= 11 else 0
-    if not grid.ticks:
-        chart_height = 0
-    separate_age = height >= 5 and (not chart_height or height >= 3 + len(METRICS) * (1 + chart_height))
-    panel = [(label if separate_age else f"{short_name(tag)}  ·  {age}  ·  {count} heard", "1")]
+    chart_height = (3 if height >= 14 else 2 if height >= 11 else 0) if grid.ticks else 0
+    combined_header = hubble_line and chart_height and height == 2 + len(METRICS) * (1 + chart_height)
+    if combined_header:
+        hubble_line, label = None, f"{short_name(tag)}  {hubble_line}"
+        content_height = height
+    separate_age = content_height >= 5 and (not chart_height or content_height >= 3 + len(METRICS) * (1 + chart_height))
+    panel = [(label if separate_age or combined_header else f"{short_name(tag)}  ·  {age}  ·  {count} heard", "1")]
     if separate_age:
         when = f"{datetime.fromtimestamp(latest.epoch):%H:%M:%S}  " if latest else ""
         panel.append((f"{when}{age}  ·  {count} heard", ""))
+    if hubble_line:
+        panel.append((hubble_line, "32"))
     for name, title, unit, decimals, _, color in METRICS:
         shown = value_text(getattr(latest, name) if latest else None, unit, decimals)
         text = f"{title:<8} {shown}"
@@ -355,9 +372,13 @@ def live_rows(selected, history, received_counts, log_path, window, now, size, *
 
     rows = [heading[:width]]
     for index in range(0, len(visible), columns):
-        band = [tag_panel(tag, history[tag][-1] if history[tag] else None, received_counts[tag],
-                          points[tag], scale, grid, panel_width, panel_height)
-                for tag in visible[index:index + columns]]
+        band = []
+        for tag in visible[index:index + columns]:
+            samples = history[tag]
+            hubble = next((sample for sample in reversed(samples)
+                           if sample.network == "hubble" and sample.vcc is not None), None)
+            band.append(tag_panel(tag, samples[-1] if samples else None, received_counts[tag],
+                                  points[tag], scale, grid, panel_width, panel_height, hubble=hubble))
         rows.extend(" │ ".join(map(format_cell, cells)).rstrip()
                     for cells in zip_longest(*band, fillvalue=("", "")))
         # Reserve every band's rows before its first packets arrive.
@@ -498,7 +519,9 @@ def main():
         if tag not in tags:
             tags.update(inventory(DATA))
             tags.setdefault(tag, {})
-        temp = temperature(tags[tag], network, payload)
+        sensors = (parse_sensors(payload, tags[tag].get("hubble_unit", TEMP_UNIT))
+                   if network == "hubble" and len(payload) == 7 else {})
+        temp = sensors["temp_c"] if sensors else temperature(tags[tag], network, payload)
         interval = interval_between(previous.get((tag, network)), epoch)
         previous[tag, network] = epoch
         if plain or writer is not None:
@@ -510,11 +533,13 @@ def main():
         if args.record_known:
             return
         if plain:
+            extra = f"  VCC {sensors['vcc_v']:.3f} V  adv count {sensors['adv_count']}" if sensors else ""
             print(f"{observed}  {short_name(tag)}  {NETWORK[network]}  "
                   f"interval {value_text(interval, 's', 3)}  RSSI {value_text(rssi, 'dBm', 0)}  "
-                  f"temp {value_text(temp, '°C', 1)}  raw={raw.hex().upper()}", flush=True)
+                  f"temp {value_text(temp, '°C', 1)}{extra}  raw={raw.hex().upper()}", flush=True)
         else:
-            history[tag].append(Sample(network, epoch, interval, rssi, temp, raw))
+            history[tag].append(Sample(network, epoch, interval, rssi, temp, raw,
+                                       sensors.get("vcc_v"), sensors.get("adv_count")))
             received_counts[tag] += 1
 
     def refresh():

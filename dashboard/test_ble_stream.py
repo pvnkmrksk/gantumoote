@@ -8,6 +8,7 @@ import re
 import struct
 import termios
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from . import ble_stream
@@ -18,6 +19,17 @@ READING = re.compile(f"[{ble_stream.DASHES}]")
 
 
 class TerminalStreamTests(unittest.TestCase):
+    def test_hubble_sensors_stay_visible_after_find_my_packet(self):
+        tag = "Irulu-003"
+        hubble = SimpleNamespace(network="hubble", epoch=980, interval=19.1, rssi=-50,
+                                 temp=21.5, raw=b"", vcc=3.375, adv_count=12)
+        findmy = ble_stream.Sample("findmy", 999, 3.02, -49, 21, b"")
+        for size in (os.terminal_size((97, 24)), os.terminal_size((38, 5))):
+            rows = ble_stream.live_rows([tag], {tag: [hubble, findmy]}, {tag: 2}, None, 120, 1000, size)
+            rendered = "\n".join(CSI.sub("", row) for row in rows)
+            self.assertIn("Hubble 3.375 V · 21.5 °C · #12", rendered)
+            self.assertLessEqual(len(rows), size.lines)
+
     def test_chart_scrolls_all_readings_together(self):
         tag = "Hagalu-002"
         epochs = (945.913, 957.417, 974.019, 992.675)

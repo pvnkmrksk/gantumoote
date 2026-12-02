@@ -22,25 +22,15 @@ from urllib.error import HTTPError
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from .apple import BrowserSignIn
+from .hubble_ble import TEMP_UNIT, VCC_UNIT, parse_sensors
 from .settings import PROJECT, REGISTRY, write_private
 
 DEFAULT_APPLE_POLL_MINUTES = 20
 ALL_TRACKERS = "all"
 
-# The gantu sensor payload, as in gantu-tag's tools/hubble_decode.py and configs/hubble-template.cfg.
-VCC_UNIT, TEMP_UNIT = 0.03125, 0.01  # V and degC per count
 # The chip's temperature unit is global, so a tag that also sends temperature in its Find My status byte
 # (0.5 degC steps) sends Hubble's 2-byte temperature in 0.5 degC too. Set per Hubble device.
 HUBBLE_TEMP_UNITS = (0.01, 0.5)
-
-
-def parse_sensors(payload: bytes, temp_unit: float = TEMP_UNIT) -> dict:
-    """7-byte gantu sensor payload: VCC (1), temperature (2, signed), advertising count (4); little-endian."""
-    if len(payload) != 7:
-        raise ValueError(f"expected 7 bytes, got {len(payload)}")
-    return {"vcc_v": round(payload[0] * VCC_UNIT, 3),
-            "temp_c": round(int.from_bytes(payload[1:3], "little", signed=True) * temp_unit, 2),
-            "adv_count": int.from_bytes(payload[3:7], "little")}
 
 
 # What an OpenHaystack tag puts in its Find My status byte (advert byte 6), which finders copy into

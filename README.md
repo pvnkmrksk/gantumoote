@@ -323,6 +323,8 @@ packet arrivals and counts, reception gaps with a five-gap rolling median, and r
 points with centered weighted averages over up to nine readings. The curves break across long reception gaps. Selected tags that stay silent get an empty row. The terminal prints one line
 per advert when piped or run with `--plain`. Link `dashboard/pi/gantu-ble` into `~/.local/bin/` to use `gantu-ble`
 from any directory.
+The terminal keeps the latest Hubble voltage, temperature and advertising count visible alongside Find My.
+Plain output adds those readings to each authenticated Hubble sensor packet.
 
 Regenerate a private PNG without starting Bluetooth discovery. Use `latest` for the newest recording by
 start time, or pass the exact TSV path printed by the logger. Quoting the tilde lets the Pi expand it.
