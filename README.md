@@ -285,6 +285,10 @@ access code stays with the owner.
 
 ## Flash history and Pi BLE
 
+The signed-in map shows **Pi BLE** beside the latest mapped observation. It refreshes every ten seconds.
+Expand it for last-heard times and signal strength of tags heard by the Pi. The receiver works during
+Apple Find My sign-in outages. A local BLE reception shows that the Pi heard the tag nearby.
+
 Sign in with the normal dashboard access code and open **Devices & connections → Flash history & Pi BLE**.
 The table shows confirmed OTP records, prepared tag-specific files and the last advertisement
 heard locally by the Pi. Download a prepared config for the physical unit you are about to program.

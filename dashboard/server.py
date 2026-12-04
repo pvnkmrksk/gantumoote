@@ -28,7 +28,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from pywebpush import WebPushException, webpush
 
 from . import ble_day_web, flash, watercolor
-from .ble import reception_history
+from .ble import live_receptions, reception_history
 from .ble_day import match_events, matches_csv
 from .guide_view import guide_html, GUIDES
 from .portal import ALL_TRACKERS, ClosingConnection, Portal
@@ -49,6 +49,7 @@ ASSETS = {
     "map-view.js": "application/javascript",
     "flash.css": "text/css",
     "ble-day.js": "application/javascript",
+    "ble-live.js": "application/javascript",
 }
 ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192">
 <rect width="192" height="192" rx="36" fill="#141119"/>
@@ -308,6 +309,8 @@ class Handler(ShareRoutes, BaseHTTPRequestHandler):
                 return self.send(200, guide_html(name), "text/html; charset=utf-8")
         if path == "/api/devices":
             return self.send(200, self.server.portal.inventory())
+        if path == "/api/ble/live":
+            return self.send(200, live_receptions(DATA))
         if path == "/api/connections/apple/fetch":
             return self.send(200, self.server.portal.apple_fetch_status())
         if path == "/api/push-config":

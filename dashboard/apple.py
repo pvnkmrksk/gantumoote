@@ -242,6 +242,8 @@ def sign_in_error(exc):
         status = getattr(exc, "status_code", None)
         if status == 429:
             return "Apple is limiting sign-in attempts. Wait before trying again."
+        if status == 503:
+            return "Apple sign-in is unavailable (HTTP 503). Try again later."
         if isinstance(status, int):
             return f"Apple declined this sign-in (HTTP {status}). Try again later."
     return "Apple sign-in could not finish. Check your account and trusted device, or see the OpenHaystack guide."

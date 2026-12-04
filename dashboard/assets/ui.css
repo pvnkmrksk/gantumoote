@@ -555,6 +555,17 @@ html[data-theme=dark] .tracker-options .tracker-option[aria-selected=true] {
 
 .observation-device { color: var(--ink); margin-top: 3px; font-size: 14px; font-weight: 700; overflow-wrap: anywhere; }
 .observation-open { margin-top: 4px; padding-left: 0; min-height: 32px; }
+.map-readouts { display: grid; gap: 8px; min-width: 0; }
+.pi-ble { padding: 8px 12px; color: var(--ink); }
+.pi-ble summary { cursor: pointer; min-height: 28px; padding-block: 4px; }
+.pi-ble-heading { display: inline-flex; gap: 8px; align-items: baseline; }
+#piBleStatus { color: var(--muted); font-size: 11px; }
+.pi-ble[data-active="true"] #piBleStatus { color: var(--recency-fresh); }
+#piBleLatest { display: block; margin: 3px 0 0 12px; color: var(--muted); font-size: 11px; }
+.pi-ble[open] #piBleLatest:not([data-empty="true"]) { display: none; }
+#piBleTags { margin: 4px 0; padding: 0; list-style: none; max-height: 8rem; overflow: auto; }
+#piBleTags li { padding: 5px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.pi-ble a { display: inline-block; padding-block: 5px; color: var(--accent); font-size: 11px; }
 .history-row strong { display: block; color: var(--ink); overflow-wrap: anywhere; }
 .overview-trails { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; color: var(--ink); }
 .tracker-map-pin, html[data-theme=dark] .tracker-map-pin {

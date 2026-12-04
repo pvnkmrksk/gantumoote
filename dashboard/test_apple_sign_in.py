@@ -9,10 +9,17 @@ import unittest
 from subprocess import CompletedProcess
 from unittest.mock import patch
 
+from .apple import sign_in_error
 from .portal import Portal
 
 
 class AppleSignInTests(unittest.TestCase):
+    def test_service_unavailable_has_its_own_message(self):
+        class AppleServiceUnavailableError(Exception):
+            status_code = 503
+
+        self.assertIn("Apple sign-in is unavailable", sign_in_error(AppleServiceUnavailableError()))
+
     def wait_for(self, portal, attempt, state):
         for _ in range(100):
             result = portal.request_apple_sign_in({"action": "status", "id": attempt})

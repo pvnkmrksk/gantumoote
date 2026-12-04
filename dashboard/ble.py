@@ -31,6 +31,22 @@ def stamp(epoch):
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat(timespec="seconds")
 
 
+def live_receptions(root):
+    """Return display fields from the monitor's latest atomic snapshot."""
+    try:
+        snapshot = json.loads((root / STATUS.name).read_text())
+        updated_at = snapshot["updated_at"]
+        age = (datetime.now(timezone.utc) - datetime.fromisoformat(updated_at)).total_seconds()
+        tags = [
+            {"tag": tag, "last_seen": item["last_seen"], "rssi": item.get("rssi")}
+            for tag, item in snapshot["tags"].items()
+        ]
+        tags.sort(key=lambda item: datetime.fromisoformat(item["last_seen"]), reverse=True)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {"active": False, "updated_at": None, "tags": []}
+    return {"active": 0 <= age < 45, "updated_at": updated_at, "tags": tags}
+
+
 def findmy_addresses(directory):
     identities = {}
     for path in directory.glob("*.keys"):
