@@ -112,6 +112,10 @@ standard base64 matching the advert you burned into the tag.
    the dashboard, or pulling down on the top toolbar on a touch screen request an immediate batch.
    A manual fetch starts the next polling interval when it runs.
 
+When Apple rejects a saved session during a report fetch, the map shows **Retry scheduled**.
+The Pi tries the saved session again using the collector's backoff and resumes its regular poll
+interval after a successful check. A missing or incompatible session still requires sign-in.
+
 Click **Sign-in needed** on the map or **Devices & connections → Collection → Sign in to Apple**.
 Use the configured HTTPS dashboard address or the host's loopback address. Enter your Apple Account
 email and password and, if requested, approve the prompt on your trusted device and enter its six-digit

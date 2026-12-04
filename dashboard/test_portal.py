@@ -151,6 +151,44 @@ class PortalTests(unittest.TestCase):
             self.portal.apple(threading.Event(), lambda *args: None)
             self.assertEqual(worker.call_count, 1)
 
+    def test_apple_retries_a_rejected_saved_session_until_it_recovers(self):
+        from types import SimpleNamespace
+
+        responses = [
+            {"ok": False, "error": "UnauthorizedError", "http_status": 401, "retry_after": 1800},
+            {"ok": False, "error": "UnauthorizedError", "http_status": 403},
+            {"ok": True, "devices": {}},
+        ]
+        stop = threading.Event()
+        push = lambda *_: None
+        with patch("dashboard.portal.time.time", return_value=1000) as clock, patch(
+            "dashboard.portal.subprocess.run",
+            side_effect=[SimpleNamespace(stdout=json.dumps(result)) for result in responses],
+        ) as worker:
+            self.portal.apple(stop, push)
+            self.assertEqual(self.portal.device(self.primary)["state"], "backoff")
+            self.assertIsNone(self.portal.inventory()["apple_sign_in_reason"])
+            self.assertEqual(self.portal.apple_next, 2800)
+            self.assertEqual(self.portal.apple_fetch_status()["state"], "backoff")
+            with self.assertRaisesRegex(ValueError, "backing off"):
+                self.portal.request_apple_fetch({})
+            clock.return_value = 2799
+            self.portal.apple(stop, push)
+            self.assertEqual(worker.call_count, 1)
+
+            clock.return_value = 2800
+            self.portal.apple(stop, push)
+            self.assertEqual(worker.call_count, 2)
+            self.assertEqual(self.portal.device(self.primary)["state"], "backoff")
+            self.assertEqual(self.portal.apple_next, 4000)
+
+            clock.return_value = 4000
+            self.portal.apple(stop, push)
+            self.assertEqual(worker.call_count, 3)
+            self.assertEqual(self.portal.device(self.primary)["state"], "ok")
+            self.assertEqual(self.portal.apple_fetch_status()["state"], "ok")
+            self.assertEqual(self.portal.apple_failures, 0)
+
     def connect(self):
         self.portal.connect({"org_id": "org-test", "token": "synthetic-token"})
         with self.portal.db() as c:

@@ -28,7 +28,7 @@ class AppleSignInTests(unittest.TestCase):
             time.sleep(0.01)
         self.fail(f"Expected {state}, got {result}")
 
-    def test_browser_recovers_collection_after_apple_rejects_saved_session(self):
+    def test_browser_recovers_collection_when_no_session_is_saved(self):
         with tempfile.TemporaryDirectory() as root:
             portal = Portal(root)
             tag = portal.add({
@@ -38,10 +38,10 @@ class AppleSignInTests(unittest.TestCase):
             stop = threading.Event()
             push = lambda *_: None
             with patch("dashboard.portal.subprocess.run", return_value=CompletedProcess(
-                [], 0, '{"ok":false,"error":"UnauthorizedError","http_status":401}'
+                [], 0, '{"ok":false,"error":"AppleSessionMissing","http_status":null}'
             )):
                 portal.apple(stop, push)
-            self.assertEqual(portal.inventory()["apple_sign_in_reason"], "UnauthorizedError")
+            self.assertEqual(portal.inventory()["apple_sign_in_reason"], "AppleSessionMissing")
             self.assertEqual(portal.device(tag)["state"], "needs_login")
 
             def authenticate(email, password, verify):

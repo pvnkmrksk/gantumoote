@@ -641,23 +641,22 @@ class Portal:
             )
             data = json.loads(result.stdout)
             if not data.get("ok"):
-                if data.get("http_status") in (401, 403) or data.get("error") in (
+                error = data.get("error") or "FetchError"
+                # Apple's report service may accept the same saved session on a later check.
+                if error in (
                     "AppleLoginRequired",
                     "AppleSetupRequired",
                     "AppleSessionMissing",
                     "AppleIdentityMismatch",
-                    "UnauthorizedError",
                     "InvalidCredentialsError",
                     "InvalidStateError",
                 ):
                     with self.lock:
-                        self.apple_login = data.get("error") or "AppleLoginRequired"
+                        self.apple_login = error
                         self.status(ids, "needs_login", self.apple_login)
                         self.apple_progress = {**self.apple_progress, "state": "needs_login"}
                     return
-                raise ProviderError(
-                    data.get("error", "FetchError"), data.get("http_status"), data.get("retry_after")
-                )
+                raise ProviderError(error, data.get("http_status"), data.get("retry_after"))
             new_sightings = 0
             for d in ds:
                 with self.lock:
@@ -684,8 +683,8 @@ class Portal:
                 self.apple_failures += 1
                 backoff = min(3600, 300 * 2 ** min(self.apple_failures - 1, 4))
                 delay = max(60 * self.apple_poll_minutes, backoff)
-                if isinstance(e, ProviderError) and e.code == 429:
-                    delay = max(delay, 900, e.retry)
+                if isinstance(e, ProviderError):
+                    delay = max(delay, e.retry, 900 if e.code == 429 else 0)
                 self.apple_next = time.time() + delay
                 self.status(ids, "backoff", e.name if isinstance(e, ProviderError) else type(e).__name__, delay)
                 retry_at = datetime.fromtimestamp(self.apple_next, timezone.utc).isoformat()
