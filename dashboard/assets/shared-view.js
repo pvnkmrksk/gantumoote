@@ -10,7 +10,8 @@
     watercolor.sources.watercolor.tiles[0] = location.origin + "/shared/map/watercolor/{z}/{x}/{y}.jpg";
     const map = new maplibregl.Map({container: "map", style: watercolor, center: [0, 0], zoom: 1});
     map.addControl(new maplibregl.NavigationControl({showCompass: false}), "top-right");
-    let reports = [], selected, mode = "watercolor", fitted = false, lastZoom = null;
+    let reports = [], selected, mode = "watercolor", fitted = false, lastZoom = null, stepPhase = 0;
+    const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
     let requestedMode = mode;
     const gap = 30;
     const collection = features => ({type: "FeatureCollection", features});
@@ -51,14 +52,22 @@
         const first = reports[0]?.time ?? 0, last = reports.at(-1)?.time ?? 0;
         const paint = r => trajectory.color(trajectory.visualProgress(r.time, first, last), palette);
         const marks = mapView.trailMarks(reports, gap);
-        const route = trajectory.routeFeatures(reports, {gap, palette, recency: true, first, last});
+        const route = trajectory.routeFeatures(reports, {gap, palette, recency: true, curve: true, wavy: painted, first, last});
         map.getSource("walk-points").setData(collection(reports.map(report =>
             point(report, {id: report.id, color: paint(report), ...marks.get(report.id)}))));
-        map.getSource("walk-route").setData(collection(painted ? mapView.wavyRoutes(route) : route));
+        map.getSource("walk-route").setData(collection(route));
         drawFootprints();
         map.getSource("walk-accuracy").setData(collection(selected ? mapView.accuracy(selected, paint(selected), painted) : []));
         map.getSource("walk-latest").setData(collection(reports.length ?
             [point(reports.at(-1), {color: paint(reports.at(-1))})] : []));
+        if (map.getSource("walk-walker")) {
+            const lastReport = reports.at(-1);
+            const heading = reports.length > 1 ? trajectory.bearingDegrees(reports.at(-2), lastReport) : 18;
+            map.getSource("walk-walker").setData(collection(lastReport ? [point(lastReport, {
+                icon: "walk-step-stance", bearing: Number(heading.toFixed(1)),
+                color: paint(lastReport), footOpacity: 0.96,
+            })] : []));
+        }
         const isSelected = ["==", ["get", "id"], selected?.id || ""];
         map.setPaintProperty("walk-dots", "circle-opacity", painted ? .20 : .82);
         map.setPaintProperty("walk-dots", "circle-stroke-opacity", painted ? .25 : .90);
@@ -140,4 +149,17 @@
     }
     update();
     setInterval(update, 60000);
+    setInterval(() => {
+        if (document.hidden || reducedMotion.matches || reports.length < 2 || !map.getLayer("walk-footprints")) return;
+        stepPhase = (stepPhase + 1) % 8;
+        const p0 = stepPhase, p1 = (stepPhase + 7) % 8, p2 = (stepPhase + 6) % 8;
+        map.setPaintProperty("walk-footprints", "icon-opacity", [
+            "min", 0.99,
+            ["max", 0.16, [
+                "*",
+                ["coalesce", ["get", "baseOpacity"], .88],
+                ["match", ["get", "stepPhase"], p0, 1.32, p1, 1.12, p2, 0.94, -1, 1.0, 0.58]
+            ]]
+        ]);
+    }, 230);
 })();

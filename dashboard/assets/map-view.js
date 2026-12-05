@@ -207,26 +207,42 @@
     }
 
     function drawShoeprint(ctx) {
-        // Forefoot sole (forward = -Y): rounded asymmetric toe, fuller medial ball, gently indented arch, crisp instep cut.
+        // Tapered Marauder forefoot sole (forward = -Y) + crisp arch separation + compact squared boot heel (+Y)
+        // so heel-to-toe direction is unmistakable even at small zoom scales.
         ctx.beginPath();
-        ctx.moveTo(0.6, -23.0);
-        ctx.bezierCurveTo(-5.9, -23.0, -9.5, -17.2, -9.3, -10.0);
-        ctx.bezierCurveTo(-9.1, -4.2, -7.2, 0.3, -6.4, 3.6);
-        ctx.quadraticCurveTo(-0.4, 2.5, 5.4, 2.1);
-        ctx.bezierCurveTo(4.8, -1.6, 9.0, -5.2, 9.0, -11.0);
-        ctx.bezierCurveTo(9.0, -17.8, 5.6, -23.0, 0.6, -23.0);
+        ctx.moveTo(0.4, -24.8);
+        ctx.bezierCurveTo(-5.4, -24.6, -9.8, -17.5, -9.6, -9.8);
+        ctx.bezierCurveTo(-9.4, -3.8, -7.2, 0.2, -6.2, 2.0);
+        ctx.quadraticCurveTo(-0.3, 0.9, 5.5, 0.7);
+        ctx.bezierCurveTo(5.1, -2.5, 9.3, -6.0, 9.3, -11.4);
+        ctx.bezierCurveTo(9.3, -18.2, 5.2, -24.8, 0.4, -24.8);
         ctx.closePath();
         ctx.fill();
 
-        // Separated boot heel block with concave breast edge so the sole/heel gap stays unmistakable even when small.
+        // Separated boot heel block across a bold 7.5px arch gap.
         ctx.beginPath();
-        ctx.moveTo(-6.1, 8.2);
-        ctx.quadraticCurveTo(-0.2, 9.3, 5.7, 7.8);
-        ctx.bezierCurveTo(6.1, 12.2, 6.2, 16.8, 5.4, 19.5);
-        ctx.bezierCurveTo(4.2, 22.9, -4.4, 23.0, -5.7, 19.5);
-        ctx.bezierCurveTo(-6.5, 16.9, -6.4, 12.4, -6.1, 8.2);
+        ctx.moveTo(-5.8, 8.6);
+        ctx.quadraticCurveTo(-0.2, 9.8, 5.4, 8.3);
+        ctx.bezierCurveTo(5.8, 12.6, 5.9, 17.2, 5.1, 20.0);
+        ctx.bezierCurveTo(3.9, 23.2, -4.1, 23.3, -5.4, 20.0);
+        ctx.bezierCurveTo(-6.1, 17.3, -6.0, 12.8, -5.8, 8.6);
         ctx.closePath();
         ctx.fill();
+    }
+
+    function drawDirectionNib(ctx, c) {
+        // Calligraphy ink chevron pointing +X (along MapLibre symbol-placement: 'line' forward direction).
+        ctx.save();
+        ctx.translate(c, c);
+        ctx.beginPath();
+        ctx.moveTo(-11, -13);
+        ctx.quadraticCurveTo(2, -4, 15, 0);
+        ctx.quadraticCurveTo(2, 4, -11, 13);
+        ctx.quadraticCurveTo(-4, 2.5, -4, 0);
+        ctx.quadraticCurveTo(-4, -2.5, -11, -13);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
     }
 
     function buildSDF(drawFn) {
@@ -297,6 +313,7 @@
                 drawShoeprint(ctx);
                 ctx.restore();
             }),
+            "walk-direction-nib": buildSDF(drawDirectionNib),
         };
         return cachedFootSDF;
     }
@@ -347,7 +364,7 @@
         installFootprintSprites(map);
         const darkStreet = !painted && options.theme === 'dark';
 
-        for (const id of ['walk-points', 'walk-steps', 'walk-route', 'walk-accuracy', 'walk-latest']) {
+        for (const id of ['walk-points', 'walk-steps', 'walk-route', 'walk-accuracy', 'walk-latest', 'walk-walker']) {
             map.addSource(id, {type: 'geojson', data: {type: 'FeatureCollection', features: []}});
         }
 
@@ -383,9 +400,34 @@
             id: 'walk-route-line', type: 'line', source: 'walk-route', layout: routeLayout,
             paint: {
                 'line-color': ['get', 'color'],
-                'line-width': painted ? 2.5 : ['coalesce', ['get', 'weight'], 2.4],
+                'line-width': painted ? 2.4 : ['coalesce', ['get', 'weight'], 2.4],
                 'line-opacity': ['coalesce', ['get', 'baseOpacity'], painted ? .74 : .82],
                 ...(painted ? {'line-dasharray': [.08, 2.35]} : {}),
+            }
+        });
+
+        map.addLayer({
+            id: 'walk-route-arrows', type: 'symbol', source: 'walk-route',
+            layout: {
+                'symbol-placement': 'line',
+                'symbol-spacing': 98,
+                'icon-image': 'walk-direction-nib',
+                'icon-size': [
+                    'interpolate', ['linear'], ['zoom'],
+                    9, 0.34,
+                    14, 0.42,
+                    18, 0.50
+                ],
+                'icon-rotation-alignment': 'map',
+                'icon-keep-upright': false,
+                'icon-allow-overlap': false,
+                'icon-padding': 6,
+            },
+            paint: {
+                'icon-color': ['get', 'color'],
+                'icon-opacity': painted ? 0.52 : 0.58,
+                'icon-halo-color': painted ? '#fbf5e9' : (darkStreet ? '#1b232c' : '#ffffff'),
+                'icon-halo-width': 0.85,
             }
         });
 
@@ -401,10 +443,10 @@
                 'symbol-z-order': 'source',
                 'icon-size': [
                     'interpolate', ['linear'], ['zoom'],
-                    9, painted ? 0.36 : 0.34,
-                    13, painted ? 0.48 : 0.44,
-                    16, painted ? 0.58 : 0.54,
-                    18, painted ? 0.66 : 0.62
+                    9, painted ? 0.38 : 0.36,
+                    13, painted ? 0.50 : 0.46,
+                    16, painted ? 0.62 : 0.58,
+                    18, painted ? 0.72 : 0.68
                 ],
             },
             paint: {
@@ -449,6 +491,32 @@
                 layout: {'icon-image': 'walk-ink-cross', 'icon-size': 0.92, 'icon-allow-overlap': true}
             });
         }
+
+        // Active walker's live Left & Right Marauder stepping boots on top of the trail.
+        map.addLayer({
+            id: 'walk-walker-feet', type: 'symbol', source: 'walk-walker',
+            layout: {
+                'icon-image': ['get', 'icon'],
+                'icon-rotate': ['get', 'bearing'],
+                'icon-rotation-alignment': 'map',
+                'icon-pitch-alignment': 'map',
+                'icon-allow-overlap': true,
+                'icon-ignore-placement': true,
+                'icon-size': [
+                    'interpolate', ['linear'], ['zoom'],
+                    9, painted ? 0.56 : 0.52,
+                    14, painted ? 0.72 : 0.66,
+                    18, painted ? 0.86 : 0.80
+                ],
+            },
+            paint: {
+                'icon-color': ['get', 'color'],
+                'icon-opacity': ['coalesce', ['get', 'footOpacity'], 0.98],
+                'icon-halo-color': painted ? '#fbf5e9' : (darkStreet ? '#1b232c' : '#ffffff'),
+                'icon-halo-width': 1.45,
+                'icon-halo-blur': 0.35,
+            }
+        });
     }
 
     window.GantuMapView = {

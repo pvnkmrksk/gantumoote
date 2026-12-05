@@ -52,7 +52,7 @@
     for (const k of ['steps', 'route', 'circle', 'follow', 'smooth', 'points', 'trails', 'loop']) {
         if (source[k] !== undefined) state[k] = source[k] === true || source[k] === '1' || source[k] === 'true';
     }
-    for (const [k, min, max] of [['lo', 0, 999], ['hi', 1, 1000], ['gap', 5, 60], ['speed', .5, 8], ['median', 3, 7]]) {
+    for (const [k, min, max] of [['lo', 0, 999], ['hi', 1, 1000], ['gap', 5, 60], ['speed', .5, 16], ['median', 3, 7]]) {
         if (Number.isFinite(Number(source[k]))) state[k] = clamp(Number(source[k]), min, max);
     }
     if (!['15', '60', '180', 'today', '10080', 'all', 'custom'].includes(state.window)) state.window = 'all';
@@ -60,7 +60,7 @@
     if (!['dark', 'light'].includes(state.theme)) state.theme = 'light';
     if (!mapView.modes.includes(state.mode)) state.mode = mapView.saved();
     if (![3, 5, 7].includes(state.median)) state.median = 5;
-    if (![0.5, 1, 2, 4, 8].includes(state.speed)) state.speed = 1;
+    if (![0.5, 1, 2, 4, 8, 16].includes(state.speed)) state.speed = 1;
     if (state.lo >= state.hi) { state.lo = 0; state.hi = 1000; }
     for (const k of ['from', 'to']) {
         if (state[k] && !Number.isFinite(Date.parse(state[k]))) state[k] = '';
@@ -86,6 +86,8 @@
     let lastFollowPanAt = 0;
     let lastFootprintZoom = null;
     let lastFootprintKey = '';
+    let idleStepPhase = 0;
+    const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     let mapReady = false;
     let saveTimer, toastTimer, pendingCamera = null;
     const PAGE = 15;
@@ -640,7 +642,7 @@
                     select(idx, true);
                 }
             });
-            const marker = new maplibregl.Marker({element: button, anchor: 'bottom', offset: [0, -14]})
+            const marker = new maplibregl.Marker({element: button, anchor: 'bottom', offset: [0, -18]})
                 .setLngLat([walker.longitude, walker.latitude]).addTo(map);
             walkerPin = {button, nameEl, subEl, marker};
         }
@@ -668,11 +670,19 @@
         const series = inOverview()
             ? ((groups || groupSightings()).find(g => g[0]?.device_id === current?.device_id) || [current])
             : visible;
+        let staticBearing = 18;
+        if (revealTime === null && series.length > 1) {
+            const idx = Math.max(0, series.findIndex(r => r.id === current.id));
+            staticBearing = idx > 0
+                ? T.bearingDegrees(series[idx - 1], series[idx])
+                : T.bearingDegrees(series[0], series[1]);
+        }
         const head = revealTime !== null
             ? T.walkerAtTime(series, revealTime, {gap: state.gap, smooth: state.smooth, median: state.median, wavy: painted})
             : {
                 longitude: current.longitude,
                 latitude: current.latitude,
+                bearing: staticBearing,
                 time: current.time,
                 sighting: current,
                 resting: true,
@@ -681,18 +691,72 @@
         const p = T.visualProgress(head.time, first, last);
         const temp = tempText(head.sighting);
         const subtitle = revealTime !== null
-            ? `${shortClock(head.time)}${head.resting ? '' : ' · walking'}${temp ? ' · ' + temp : ''}`
+            ? `${shortClock(head.time)}${head.resting ? ' · resting' : ' · walking'}${temp ? ' · ' + temp : ''}`
             : `${ago(head.sighting.timestamp)}${temp ? ' · ' + temp : ''}`;
         return {
             name: head.sighting?.device_name || archive.tag || 'Tracker',
             subtitle,
             longitude: head.longitude,
             latitude: head.latitude,
+            bearing: Number.isFinite(head.bearing) ? head.bearing : 18,
             time: head.time,
             sighting: head.sighting,
-            color: T.color(Math.max(0.35, p), palette()),
+            color: T.color(Math.max(0.45, p), palette()),
             walking: Boolean(player && !head.resting),
+            scrubbing: Boolean(!player && revealTime !== null && !head.resting),
         };
+    }
+
+    function walkerFeetFeatures(walker) {
+        if (!walker || !mapReady || !state.steps) return [];
+        const bearing = Number((walker.bearing || 0).toFixed(1));
+        if (!walker.walking && !walker.scrubbing) {
+            return [{
+                type: 'Feature',
+                properties: {icon: 'walk-step-stance', bearing, color: walker.color, footOpacity: 0.96},
+                geometry: {type: 'Point', coordinates: [walker.longitude, walker.latitude]},
+            }];
+        }
+        const pt = map.project([walker.longitude, walker.latitude]);
+        const rad = bearing * Math.PI / 180;
+        const fx = Math.sin(rad), fy = -Math.cos(rad);
+        const period = clamp(460 / Math.pow(Math.max(0.5, state.speed), 0.24), 240, 500);
+        const phase = walker.walking
+            ? ((performance.now() / period) % 1)
+            : (((Number($('timeline').value) || 0) * 3.2) % 1 + 1) % 1;
+        const leftLeads = phase < 0.5;
+        const u = (phase * 2) % 1;
+        const leadFwd = 9.5 - 19.0 * u;
+        const trailFwd = -9.5 - 3.5 * u;
+        const leadOpacity = u < 0.14 ? (0.48 + 0.50 * (u / 0.14)) : 0.98;
+        const trailOpacity = Math.max(0.10, 0.86 * (1 - u * 1.12));
+
+        const leftFwd = leftLeads ? leadFwd : trailFwd;
+        const rightFwd = leftLeads ? trailFwd : leadFwd;
+        const leftPt = map.unproject([pt.x + fx * leftFwd, pt.y + fy * leftFwd]);
+        const rightPt = map.unproject([pt.x + fx * rightFwd, pt.y + fy * rightFwd]);
+        return [
+            {
+                type: 'Feature',
+                properties: {
+                    icon: 'walk-step-left',
+                    bearing: Number(((bearing + 356) % 360).toFixed(1)),
+                    color: walker.color,
+                    footOpacity: Number((leftLeads ? leadOpacity : trailOpacity).toFixed(3)),
+                },
+                geometry: {type: 'Point', coordinates: [leftPt.lng, leftPt.lat]},
+            },
+            {
+                type: 'Feature',
+                properties: {
+                    icon: 'walk-step-right',
+                    bearing: Number(((bearing + 4) % 360).toFixed(1)),
+                    color: walker.color,
+                    footOpacity: Number((leftLeads ? trailOpacity : leadOpacity).toFixed(3)),
+                },
+                geometry: {type: 'Point', coordinates: [rightPt.lng, rightPt.lat]},
+            },
+        ];
     }
 
     function refreshFootprints(force = false) {
@@ -735,9 +799,32 @@
             : ['coalesce', ['get', 'baseOpacity'], .88];
 
         if (revealTime === null || !visible.length) {
-            map.setPaintProperty('walk-footprints', 'icon-opacity', ['coalesce', ['get', 'baseOpacity'], .88]);
+            if (!reducedMotion.matches && state.steps && visible.length >= 2) {
+                const p0 = idleStepPhase;
+                const p1 = (idleStepPhase + 7) % 8;
+                const p2 = (idleStepPhase + 6) % 8;
+                map.setPaintProperty('walk-footprints', 'icon-opacity', [
+                    'min', 0.99,
+                    ['max', 0.16, [
+                        '*',
+                        ['coalesce', ['get', 'baseOpacity'], .88],
+                        ['match', ['get', 'stepPhase'],
+                            p0, 1.32,
+                            p1, 1.12,
+                            p2, 0.94,
+                            -1, 1.0,
+                            0.58
+                        ]
+                    ]]
+                ]);
+            } else {
+                map.setPaintProperty('walk-footprints', 'icon-opacity', ['coalesce', ['get', 'baseOpacity'], .88]);
+            }
             map.setPaintProperty('walk-footprints', 'icon-halo-width', painted ? 0.95 : 1.05);
             map.setPaintProperty('walk-route-line', 'line-opacity', baseRouteOpacity);
+            if (map.getLayer('walk-route-arrows')) {
+                map.setPaintProperty('walk-route-arrows', 'icon-opacity', painted ? 0.50 : 0.56);
+            }
             if (map.getLayer('walk-route-wash')) {
                 map.setPaintProperty('walk-route-wash', 'line-opacity', ['*', ['coalesce', ['get', 'baseOpacity'], .7], .18]);
             }
@@ -779,10 +866,17 @@
         ]);
         map.setPaintProperty('walk-route-line', 'line-opacity', [
             'case',
-            ['<=', ['get', 't1'], rel], painted ? .58 : .66,
-            ['<=', ['get', 't0'], rel], painted ? .42 : .48,
-            0.10
+            ['<=', ['get', 't1'], rel], painted ? .62 : .68,
+            ['<=', ['get', 't0'], rel], painted ? .44 : .50,
+            0.06
         ]);
+        if (map.getLayer('walk-route-arrows')) {
+            map.setPaintProperty('walk-route-arrows', 'icon-opacity', [
+                'case',
+                ['<=', ['get', 't1'], rel], painted ? 0.56 : 0.62,
+                0.0
+            ]);
+        }
         if (map.getLayer('walk-route-wash')) {
             map.setPaintProperty('walk-route-wash', 'line-opacity', [
                 'case',
@@ -815,6 +909,7 @@
             map.getSource('walk-latest').setData(fc(state.points ? latestGroups.map(sighting =>
                 markerFeature(sighting, {color: trackerPinColor(sighting)})
             ) : []));
+            if (map.getSource('walk-walker')) map.getSource('walk-walker').setData(fc([]));
             const accuracy = state.circle && current
                 ? mapView.accuracy(current, T.color(ageProgress(current), palette()), mapMode === 'watercolor')
                 : [];
@@ -826,6 +921,7 @@
 
         if (!walker) {
             map.getSource('walk-latest').setData(fc([]));
+            if (map.getSource('walk-walker')) map.getSource('walk-walker').setData(fc([]));
             map.getSource('walk-accuracy').setData(fc([]));
             syncWalkerBanner(null);
             showTrackerPins([], null);
@@ -837,6 +933,9 @@
             properties: {color: walker.color},
             geometry: {type: 'Point', coordinates: [walker.longitude, walker.latitude]},
         }] : []));
+        if (map.getSource('walk-walker')) {
+            map.getSource('walk-walker').setData(fc(walkerFeetFeatures(walker)));
+        }
         const accTarget = revealTime !== null
             ? {...walker.sighting, longitude: walker.longitude, latitude: walker.latitude}
             : (current || walker.sighting);
@@ -887,10 +986,10 @@
 
         const routeOptions = {
             gap: state.gap, smooth: state.smooth, median: state.median,
-            palette: palette(), first, last, recency: true,
+            palette: palette(), first, last, recency: true, curve: true, wavy: mapMode === 'watercolor',
         };
         const route = state.route && showHistory ? groups.flatMap(group => T.routeFeatures(group, routeOptions)) : [];
-        map.getSource('walk-route').setData(fc(mapMode === 'watercolor' ? mapView.wavyRoutes(route) : route));
+        map.getSource('walk-route').setData(fc(route));
 
         refreshFootprints();
         syncLiveHead(revealTime, groups);
@@ -898,6 +997,12 @@
         const selectedPoint = ['==', ['get', 'id'], current?.id || ''];
         if (map.getLayer('walk-footprints')) {
             map.setLayoutProperty('walk-footprints', 'visibility', state.steps && showHistory ? 'visible' : 'none');
+        }
+        if (map.getLayer('walk-route-arrows')) {
+            map.setLayoutProperty('walk-route-arrows', 'visibility', state.route && showHistory ? 'visible' : 'none');
+        }
+        if (map.getLayer('walk-walker-feet')) {
+            map.setLayoutProperty('walk-walker-feet', 'visibility', state.steps ? 'visible' : 'none');
         }
         if (map.getLayer('walk-point-wash')) {
             map.setLayoutProperty('walk-point-wash', 'visibility', state.points && !state.steps ? 'visible' : 'none');
@@ -1140,9 +1245,10 @@
             playNote.textContent = jumpText;
             playNote.hidden = false;
         } else if (player) {
-            badge.textContent = `Playing · ${state.speed}×`;
+            const remSec = playSchedule ? Math.max(1, Math.ceil((playSchedule.totalMs - playCursor) / (1000 * state.speed))) : 0;
+            badge.textContent = `Walking · ${state.speed}×`;
             badge.hidden = false;
-            playNote.textContent = `${state.speed}×`;
+            playNote.textContent = remSec ? `${state.speed}× · ${remSec}s left` : `${state.speed}×`;
             playNote.hidden = false;
         } else {
             badge.textContent = '';
@@ -1921,6 +2027,15 @@
 
     preparePush().catch(() => {});
     setInterval(refresh, 10000);
+    setInterval(() => {
+        if (document.hidden || reducedMotion.matches || !mapReady || player || scrubTime !== null || !state.steps || visible.length < 2) {
+            return;
+        }
+        if (inOverview() && !state.trails) return;
+        if (!map.getLayer('walk-footprints')) return;
+        idleStepPhase = (idleStepPhase + 1) % 8;
+        applyPlaybackPaint(null);
+    }, 230);
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden) {
             reportViewed();

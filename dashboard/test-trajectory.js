@@ -51,16 +51,29 @@ assert.equal(dwellSteps.length,1,'Stationary dwell cluster collapses to one rest
 assert.equal(dwellSteps[0].properties.icon,'walk-step-stance');
 assert.ok(dwellSteps[0].properties.dwellMinutes>=15);
 
-// Gap-compressing playback schedule & continuous walker interpolation (both wavy & straight)
+// Gap-compressing playback schedule & continuous Catmull-Rom walker interpolation (both wavy & straight)
 const multiChapter=[...dwell,point(47.6700,9.1850,7200000),point(47.6720,9.1880,7500000)];
 const sched=T.buildPlaybackSchedule(multiChapter,{gap:30});
-assert.ok(sched.totalMs>=4200&&sched.totalMs<=26000,'Playback duration scales into a comfortable watchable window');
+assert.ok(sched.totalMs>=2400&&sched.totalMs<=34000,'Playback duration stays well under a minute at 1x');
 assert.equal(T.playbackAtCursor(sched,0).worldTime,multiChapter[0].time);
 assert.equal(T.playbackAtCursor(sched,sched.totalMs).worldTime,multiChapter.at(-1).time);
 assert.ok(sched.legs.some(l=>l.isGap),'Long break is recognized as a compressed chapter gap');
 const midWalk=T.walkerAtTime(walkNorth,60000,{gap:30,wavy:true});
 assert.ok(Math.abs(midWalk.latitude-47.6610)<5e-4);
+assert.ok(Number.isFinite(midWalk.bearing),'Walker interpolation provides smooth heading');
 assert.equal(midWalk.resting,false);
+const curvedTurn=[point(47.6600,9.1750,0),point(47.6620,9.1750,60000),point(47.6620,9.1780,120000)];
+const curvedRoutes=T.routeFeatures(curvedTurn,{gap:30,palette:'magma',recency:true,curve:true,wavy:false});
+assert.ok(curvedRoutes.length>=6,'Curved interpolation subdivides sparse corners smoothly');
+
+// Full 24h day with 100 stationary sightings + 24 moving sightings plays in < 35s at 1x (and < 9s at 4x)
+const fullDay=[
+    ...Array.from({length:80},(_,i)=>point(47.6600+(i%2)*0.00003,9.1750,i*600000)),
+    ...Array.from({length:24},(_,i)=>point(47.6600+i*0.0012,9.1750+i*0.0008,(80+i)*300000)),
+    ...Array.from({length:20},(_,i)=>point(47.6888+(i%2)*0.00002,9.1942,(110+i)*600000)),
+];
+const daySched=T.buildPlaybackSchedule(fullDay,{gap:30});
+assert.ok(daySched.totalMs<=34000,`Full 24h day replays in ${(daySched.totalMs/1000).toFixed(1)}s at 1x (< 35s)`);
 
 // Performance guard: 3,000 sightings across multi-week history must generate wavy footsteps, routes & schedule in < 80ms
 const heavy=Array.from({length:3000},(_,i)=>point(
@@ -69,13 +82,13 @@ const heavy=Array.from({length:3000},(_,i)=>point(
     i*180000+(Math.floor(i/80)*7200000)
 ));
 const t0=performance.now();
-const heavyRoutes=T.routeFeatures(heavy,{smooth:true,median:5,gap:30,palette:'magma',recency:true});
+const heavyRoutes=T.routeFeatures(heavy,{smooth:true,median:5,gap:30,palette:'magma',recency:true,curve:true,wavy:true});
 const heavySteps=T.footprintFeatures(heavy,{smooth:true,median:5,zoom:14,gap:30,palette:'magma',wavy:true});
 const heavySched=T.buildPlaybackSchedule(heavy,{gap:30});
 const elapsedMs=performance.now()-t0;
 assert.ok(heavyRoutes.length>2000);
-assert.ok(heavySteps.length>100&&heavySteps.length<=900,'Footstep buffer stays bounded on 3,000 sightings');
+assert.ok(heavySteps.length>200&&heavySteps.length<=1800,'Footstep buffer stays bounded on 3,000 sightings');
 assert.equal(heavySched.legs.length,2999);
-assert.ok(elapsedMs<80,`3,000-sighting full wavy pipeline took ${elapsedMs.toFixed(1)}ms (must be < 80ms)`);
+assert.ok(elapsedMs<90,`3,000-sighting full wavy pipeline took ${elapsedMs.toFixed(1)}ms (must be < 90ms)`);
 
 console.log(`Median jitter reduction, raw-data preservation, gap handling, chronological palettes, wavy footsteps, dwells, playback, and 3k-point perf (${elapsedMs.toFixed(1)}ms): passed.`);

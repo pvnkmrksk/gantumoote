@@ -121,13 +121,136 @@
         return (Math.atan2(x, y) / RAD + 360) % 360;
     }
 
+    // Centripetal Catmull-Rom (alpha=0.5) evaluation on leg [pts[idx], pts[idx+1]] with optional Watercolor wave.
+    // Guarantees exact pass-through at sightings and zero cusps/overshoots across uneven leg lengths.
+    function evalCatmullLeg(pts, idx, u, wavy = false) {
+        const p1 = pts[idx];
+        const p2 = pts[idx + 1];
+        const scale = 111320 * Math.max(0.001, Math.cos(((p1.latitude + p2.latitude) * 0.5) * RAD));
+        const x2 = wrappedDelta(p1.longitude, p2.longitude) * scale;
+        const y2 = (p2.latitude - p1.latitude) * 111320;
+        const chord = Math.hypot(x2, y2);
+        if (chord < 3 || Math.abs(p2.longitude - p1.longitude) > 180) {
+            return {
+                longitude: p1.longitude + wrappedDelta(p1.longitude, p2.longitude) * u,
+                latitude: lerp(p1.latitude, p2.latitude, u),
+                east: x2 * u,
+                north: y2 * u,
+                chord,
+            };
+        }
+
+        let x0, y0, x3, y3;
+        if (idx > 0) {
+            x0 = wrappedDelta(p1.longitude, pts[idx - 1].longitude) * scale;
+            y0 = (pts[idx - 1].latitude - p1.latitude) * 111320;
+        } else {
+            x0 = -x2;
+            y0 = -y2;
+        }
+        if (idx + 2 < pts.length) {
+            x3 = wrappedDelta(p1.longitude, pts[idx + 2].longitude) * scale;
+            y3 = (pts[idx + 2].latitude - p1.latitude) * 111320;
+        } else {
+            x3 = 2 * x2;
+            y3 = 2 * y2;
+        }
+
+        const d01 = Math.max(1.0, Math.sqrt(Math.hypot(x0, y0)));
+        const d12 = Math.max(1.0, Math.sqrt(chord));
+        const d23 = Math.max(1.0, Math.sqrt(Math.hypot(x3 - x2, y3 - y2)));
+        const t1 = d01;
+        const t2 = t1 + d12;
+        const t3 = t2 + d23;
+        const t = t1 + clamp(u, 0, 1) * d12;
+
+        const a1x = (t1 - t) / d01 * x0;
+        const a1y = (t1 - t) / d01 * y0;
+        const a2x = (t - t1) / d12 * x2;
+        const a2y = (t - t1) / d12 * y2;
+        const a3x = (t3 - t) / d23 * x2 + (t - t2) / d23 * x3;
+        const a3y = (t3 - t) / d23 * y2 + (t - t2) / d23 * y3;
+
+        const b1x = (t2 - t) / (d01 + d12) * a1x + t / (d01 + d12) * a2x;
+        const b1y = (t2 - t) / (d01 + d12) * a1y + t / (d01 + d12) * a2y;
+        const b2x = (t3 - t) / (d12 + d23) * a2x + (t - t1) / (d12 + d23) * a3x;
+        const b2y = (t3 - t) / (d12 + d23) * a2y + (t - t1) / (d12 + d23) * a3y;
+
+        let cx = (t2 - t) / d12 * b1x + (t - t1) / d12 * b2x;
+        let cy = (t2 - t) / d12 * b1y + (t - t1) / d12 * b2y;
+
+        if (wavy && chord >= 10) {
+            const amp = Math.min(18, chord * 0.095);
+            const dir = Math.sin(p1.longitude * 94 + p1.latitude * 52) < 0 ? -1 : 1;
+            const wave = dir * amp * Math.sin(Math.PI * u) *
+                (0.76 * Math.sin(2.6 * Math.PI * u) + 0.24 * Math.sin(4.3 * Math.PI * u));
+            cx -= (y2 / chord) * wave;
+            cy += (x2 / chord) * wave;
+        }
+
+        return {
+            longitude: p1.longitude + cx / scale,
+            latitude: p1.latitude + cy / 111320,
+            east: cx,
+            north: cy,
+            chord,
+        };
+    }
+
+    function catmullLegSample(pts, idx, u, wavy = false) {
+        const here = evalCatmullLeg(pts, idx, u, wavy);
+        if (here.chord < 1) {
+            const fallback = idx > 0 ? bearingDegrees(pts[idx - 1], pts[idx]) : 18;
+            return {longitude: here.longitude, latitude: here.latitude, bearing: fallback};
+        }
+        const eps = 0.025;
+        const uA = Math.max(0, u - eps), uB = Math.min(1, u + eps);
+        const pA = uA === u ? here : evalCatmullLeg(pts, idx, uA, wavy);
+        const pB = uB === u ? here : evalCatmullLeg(pts, idx, uB, wavy);
+        const dx = pB.east - pA.east, dy = pB.north - pA.north;
+        const bearing = (Math.abs(dx) > 1e-6 || Math.abs(dy) > 1e-6)
+            ? (Math.atan2(dx, dy) / RAD + 360) % 360
+            : bearingDegrees(pts[idx], pts[idx + 1]);
+        return {longitude: here.longitude, latitude: here.latitude, bearing};
+    }
+
+    function expandCurvedPolyline(nodes, wavy = false, maxSubSteps = 8) {
+        if (nodes.length <= 1) return nodes.map(n => ({...n, time: n.endTime ?? n.time}));
+        const poly = [{...nodes[0], time: nodes[0].endTime ?? nodes[0].time}];
+        for (let k = 0; k < nodes.length - 1; k++) {
+            const from = nodes[k], to = nodes[k + 1];
+            const dist = distanceMeters(from, to);
+            const steps = dist < 8 || maxSubSteps <= 1 ? 1 : clamp(Math.ceil(dist / 36), 3, maxSubSteps);
+            const tStart = from.endTime ?? from.time;
+            const tEnd = to.startTime ?? to.time;
+            for (let s = 1; s <= steps; s++) {
+                const u = s / steps;
+                const pt = s === steps
+                    ? {longitude: to.longitude, latitude: to.latitude}
+                    : evalCatmullLeg(nodes, k, u, wavy);
+                poly.push({
+                    id: u < 0.5 ? from.id : to.id,
+                    longitude: pt.longitude,
+                    latitude: pt.latitude,
+                    time: lerp(tStart, tEnd, u),
+                });
+            }
+        }
+        return poly;
+    }
+
     function routeFeatures(reports, options = {}) {
         const features = [];
         const first = options.first ?? reports[0]?.time ?? 0;
         const last = options.last ?? reports.at(-1)?.time ?? 0;
         const useRecency = Boolean(options.recency);
+        const curved = Boolean(options.curve);
+        const wavy = Boolean(options.wavy);
+        const maxSubSteps = reports.length > 600 ? 2 : reports.length > 250 ? 4 : 8;
+
         for (const raw of segments(reports, options.gap || 30)) {
-            const line = options.smooth ? smooth(raw, options.median || 5) : raw;
+            const base = options.smooth ? smooth(raw, options.median || 5) : raw;
+            const line = curved && base.length >= 2 ? expandCurvedPolyline(base, wavy, maxSubSteps) : base;
             for (let i = 1; i < line.length; i++) {
                 const p = useRecency ? visualProgress(line[i].time, first, last) : progress(line[i].time, first, last);
                 const properties = {
@@ -154,42 +277,14 @@
         return features;
     }
 
+    // Tight Marauder stride (~12.5 screen pixels per step) so Left/Right footprints form a continuous walking trail.
     function strideForZoom(zoom = 15, latitude = 47) {
         const cosLat = Math.max(0.2, Math.cos(Math.abs(latitude) * RAD));
         const metersPerPx = 40075016.686 * cosLat / (512 * Math.pow(2, clamp(zoom, 1, 20)));
-        return clamp(metersPerPx * 22, 3.5, 60000);
+        return clamp(metersPerPx * 12.5, 2.4, 45000);
     }
 
-    // Optional organic wave matching Watercolor's hand-drawn route curve so footsteps walk right along the painted path.
-    function subdivideWavyEdge(from, to) {
-        const dx = wrappedDelta(from.longitude, to.longitude);
-        const dy = to.latitude - from.latitude;
-        const scale = 111320 * Math.max(0.001, Math.cos((from.latitude + dy * 0.5) * RAD));
-        const east = dx * scale, north = dy * 111320;
-        const length = Math.hypot(east, north);
-        if (length < 8 || Math.abs(to.longitude - from.longitude) > 180) return [from, to];
-        const amplitude = Math.min(28, length * 0.15);
-        const direction = Math.sin(from.longitude * 94 + from.latitude * 52) < 0 ? -1 : 1;
-        const pts = [from];
-        for (let i = 1; i < 10; i++) {
-            const t = i / 10;
-            const wave = direction * amplitude * Math.sin(Math.PI * t) *
-                (0.76 * Math.sin(2.6 * Math.PI * t) + 0.24 * Math.sin(4.3 * Math.PI * t));
-            pts.push({
-                id: t < 0.5 ? from.id : to.id,
-                longitude: from.longitude + t * dx - north / length * wave / scale,
-                latitude: from.latitude + t * dy + east / length * wave / 111320,
-                time: lerp(from.endTime ?? from.time, to.startTime ?? to.time, t),
-            });
-        }
-        pts.push({
-            ...to,
-            time: to.startTime ?? to.time,
-        });
-        return pts;
-    }
-
-    // Generate alternating Left/Right Marauder footsteps along moving segments and resting two-foot stances at dwells.
+    // Generate alternating Left/Right Marauder footsteps along curved paths and resting two-foot stances at dwells.
     function footprintFeatures(reports, options = {}) {
         if (!reports.length) return [];
         const first = options.first ?? reports[0].time;
@@ -204,17 +299,20 @@
 
         let totalMeters = 0;
         for (const seg of segs) {
-            for (let i = 1; i < seg.length; i++) totalMeters += distanceMeters(seg[i - 1], seg[i]);
+            for (let i = 1; i < seg.length; i++) totalMeters += distanceMeters(seg[i - 1], seg[i]) * 1.08;
         }
-        const maxSteps = options.maxSteps || 750;
+        const maxSteps = options.maxSteps || 1600;
         if (totalMeters / stride > maxSteps) stride = totalMeters / maxSteps;
 
-        const dwellRadius = Math.max(18, stride * 0.55);
+        const dwellRadius = Math.max(18, stride * 0.75);
         const features = [];
         let footParity = 0;
+        let stepOrder = 0;
+        const maxSubSteps = reports.length > 800 ? 3 : 8;
 
         function pushStep(lng, lat, time, bearing, icon, sightingId, extra = {}) {
             const p = visualProgress(time, first, last);
+            const idx = stepOrder++;
             features.push({
                 type: 'Feature',
                 properties: {
@@ -222,9 +320,11 @@
                     bearing: Number((((bearing % 360) + 360) % 360).toFixed(1)),
                     color: color(p, pal),
                     progress: Number(p.toFixed(4)),
-                    baseOpacity: Number((0.34 + 0.64 * Math.pow(p, 0.72)).toFixed(3)),
+                    baseOpacity: Number((0.36 + 0.62 * Math.pow(p, 0.70)).toFixed(3)),
                     t: time - first,
                     time,
+                    stepIndex: idx,
+                    stepPhase: extra.stance ? -1 : idx % 8,
                     id: sightingId || '',
                     ...extra,
                 },
@@ -274,21 +374,12 @@
                 continue;
             }
 
-            // Expand along wavy curves when in Watercolor mode so bootprints follow the painted dotted trail.
-            const poly = [];
-            for (let k = 1; k < nodes.length; k++) {
-                const sub = wavy ? subdivideWavyEdge(nodes[k - 1], nodes[k]) : [
-                    {...nodes[k - 1], time: nodes[k - 1].endTime},
-                    {...nodes[k], time: nodes[k].startTime},
-                ];
-                for (let s = (k === 1 ? 0 : 1); s < sub.length; s++) poly.push(sub[s]);
-            }
-
+            const poly = expandCurvedPolyline(nodes, wavy, maxSubSteps);
             const edges = [];
             let segMeters = 0;
             for (let k = 1; k < poly.length; k++) {
                 const d = distanceMeters(poly[k - 1], poly[k]);
-                const b = d > 0.3 ? bearingDegrees(poly[k - 1], poly[k]) : (edges.at(-1)?.bearing ?? 18);
+                const b = d > 0.2 ? bearingDegrees(poly[k - 1], poly[k]) : (edges.at(-1)?.bearing ?? 18);
                 edges.push({from: poly[k - 1], to: poly[k], dist: d, bearing: b, startDist: segMeters});
                 segMeters += d;
             }
@@ -325,10 +416,10 @@
                 const stepTime = lerp(e.from.time, e.to.time, u);
 
                 let heading = e.bearing;
-                if (u < 0.28 && edgeIdx > 0 && edges[edgeIdx - 1].dist > 0.5) {
-                    heading = blendAngles(edges[edgeIdx - 1].bearing, e.bearing, 0.5 + u / 0.56);
-                } else if (u > 0.72 && edgeIdx < edges.length - 1 && edges[edgeIdx + 1].dist > 0.5) {
-                    heading = blendAngles(e.bearing, edges[edgeIdx + 1].bearing, (u - 0.72) / 0.56);
+                if (u < 0.3 && edgeIdx > 0 && edges[edgeIdx - 1].dist > 0.3) {
+                    heading = blendAngles(edges[edgeIdx - 1].bearing, e.bearing, 0.5 + u / 0.6);
+                } else if (u > 0.7 && edgeIdx < edges.length - 1 && edges[edgeIdx + 1].dist > 0.3) {
+                    heading = blendAngles(e.bearing, edges[edgeIdx + 1].bearing, (u - 0.7) / 0.6);
                 }
 
                 const nearest = u < 0.5 ? e.from : e.to;
@@ -346,7 +437,7 @@
         return m ? `${h}h ${m}m` : `${h}h`;
     }
 
-    // Build a smooth, gap-compressing playback schedule over visible reports.
+    // Motion-weighted playback schedule: fast-forwards parked/indoor dwells & overnight gaps so a whole day plays in ~28-34s at 1x (and ~7-15s at 2x/4x).
     function buildPlaybackSchedule(reports, options = {}) {
         const gapMs = (options.gap || 30) * 60000;
         if (reports.length <= 1) {
@@ -354,6 +445,7 @@
             return {totalMs: 0, startTime: t, endTime: t, legs: []};
         }
         const rawLegs = [];
+        let movingCount = 0;
         for (let i = 1; i < reports.length; i++) {
             const t0 = reports[i - 1].time;
             const t1 = reports[i].time;
@@ -361,16 +453,21 @@
             const isGap = dt > gapMs;
             const dist = distanceMeters(reports[i - 1], reports[i]);
             let weight;
-            if (isGap) weight = 940;
-            else if (dt === 0) weight = 140;
-            else {
-                const mins = dt / 60000;
-                weight = clamp(320 + Math.sqrt(mins) * 240 + Math.min(dist, 600) * 0.35, 320, 1300);
+            if (isGap) {
+                weight = 440;
+            } else if (dist < 20) {
+                // Stationary / indoor jitter: skim quickly instead of boring real-time waiting.
+                weight = dt === 0 ? 35 : 55;
+            } else {
+                movingCount++;
+                weight = clamp(220 + Math.pow(Math.min(dist, 2500), 0.62) * 8.5, 240, 1250);
             }
-            rawLegs.push({indexFrom: i - 1, indexTo: i, t0, t1, dt, isGap, weight});
+            rawLegs.push({indexFrom: i - 1, indexTo: i, t0, t1, dt, dist, isGap, weight});
         }
         const rawSum = rawLegs.reduce((s, l) => s + l.weight, 0) || 1;
-        const targetTotal = clamp(rawSum, 4200, 26000);
+        const minTarget = Math.min(4800, Math.max(2400, rawLegs.length * 700));
+        const maxTarget = clamp(7500 + movingCount * 520, 9000, 34000);
+        const targetTotal = clamp(rawSum, minTarget, maxTarget);
         const scale = targetTotal / rawSum;
 
         let cursor = 0;
@@ -417,7 +514,7 @@
         };
     }
 
-    // Interpolate the walker's exact position (following wavy Watercolor curves when wavy=true!) at worldTime.
+    // Interpolate the walker's exact position and curve tangent along the Catmull-Rom path at worldTime.
     function walkerAtTime(reports, worldTime, options = {}) {
         if (!reports.length) return null;
         const gapMs = (options.gap || 30) * 60000;
@@ -458,25 +555,14 @@
         }
         const u = dt > 0 ? clamp((worldTime - a.time) / dt, 0, 1) : 1;
         const dist = distanceMeters(a, b);
-        let lng = a.longitude + wrappedDelta(a.longitude, b.longitude) * u;
-        let lat = lerp(a.latitude, b.latitude, u);
-        if (options.wavy && dist >= 8 && Math.abs(b.longitude - a.longitude) <= 180) {
-            const dx = wrappedDelta(a.longitude, b.longitude);
-            const dy = b.latitude - a.latitude;
-            const scale = 111320 * Math.max(0.001, Math.cos((a.latitude + dy * 0.5) * RAD));
-            const east = dx * scale, north = dy * 111320;
-            const length = Math.hypot(east, north) || 1;
-            const amplitude = Math.min(28, length * 0.15);
-            const direction = Math.sin(a.longitude * 94 + a.latitude * 52) < 0 ? -1 : 1;
-            const wave = direction * amplitude * Math.sin(Math.PI * u) *
-                (0.76 * Math.sin(2.6 * Math.PI * u) + 0.24 * Math.sin(4.3 * Math.PI * u));
-            lng -= north / length * wave / scale;
-            lat += east / length * wave / 111320;
-        }
-        const heading = dist > 0.5 ? bearingDegrees(a, b) : (lo > 0 ? bearingDegrees(pts[lo - 1], a) : 18);
+        const sample = catmullLegSample(pts, lo, u, Boolean(options.wavy));
         return {
-            longitude: lng, latitude: lat, bearing: heading,
-            time: worldTime, sighting: u < 0.5 ? reports[lo] : reports[lo + 1], resting: dist < 12,
+            longitude: sample.longitude,
+            latitude: sample.latitude,
+            bearing: sample.bearing,
+            time: worldTime,
+            sighting: u < 0.5 ? reports[lo] : reports[lo + 1],
+            resting: dist < 12,
         };
     }
 
