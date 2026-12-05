@@ -1,4 +1,5 @@
 /* The two modes share layout. Only materials, typography and colours change. */
+[hidden] { display: none !important; }
 .map-mode-picker {
     display: inline-flex;
     align-items: center;
@@ -30,14 +31,339 @@ html[data-mode] .map-view .map-mode-picker button[aria-pressed="true"] {
     border-color: var(--line);
 }
 .map-mode-picker[aria-busy="true"] button[data-map-mode="street"] { opacity: .65; }
+
+/* Unified token bindings so Watercolor and Street (light & dark) stay cohesive without legacy dark-purple leaks */
+html[data-mode] .map-view {
+    color: var(--ink);
+}
+html[data-mode] .map-view :is(header, aside, .observation-card, .timeline-card) {
+    background: var(--glass);
+    border-color: var(--glass-line);
+    box-shadow: var(--glass-shadow);
+    color: var(--ink);
+}
+html[data-mode] .map-view button {
+    background: var(--surface);
+    border-color: var(--line);
+    color: var(--ink);
+}
+html[data-mode] .map-view button:hover:not(:disabled) {
+    background: var(--raised);
+}
+html[data-mode] .map-view .icon-button {
+    background: var(--raised);
+    border-color: transparent;
+}
+html[data-mode] .map-view .wide-button {
+    background: var(--raised);
+    border-color: var(--line);
+    font-weight: 600;
+}
+html[data-mode] .map-view .text-button {
+    background: transparent;
+    border-color: transparent;
+    color: var(--link, var(--accent));
+}
+html[data-mode] .map-view .text-button:hover:not(:disabled) {
+    background: transparent;
+    text-decoration: underline;
+}
+html[data-mode] .map-view :is(.pills button.active, .map-actions button[aria-pressed="true"], .loop-button[aria-pressed="true"]) {
+    background: var(--action-bg);
+    color: var(--action-ink);
+    border-color: var(--accent-border);
+}
+html[data-mode] .map-view :is(input[type="datetime-local"], select, #deviceSelect) {
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+}
+html[data-mode] .map-view #deviceSelect {
+    margin: 4px 0 8px;
+    padding: 8px 10px;
+    min-height: 39px;
+    font-size: 13px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+}
+html[data-mode] .map-view :is(h2, label, .brand span:not(.brand-icon), .device small, .summary-grid small, .overline, .observation-meta, .note, .pages, .privacy-note, .timeline-heading span, .timeline-foot, .range-times) {
+    color: var(--muted);
+}
+html[data-mode] .map-view .coordinates {
+    color: var(--muted);
+    opacity: .88;
+}
+html[data-mode] .map-view .check-row label {
+    color: var(--ink);
+}
+html[data-mode] .map-view :is(input[type="range"], .check-row input) {
+    accent-color: var(--accent);
+}
+html[data-mode] .map-view .summary-grid > div {
+    background: var(--surface);
+    border-color: var(--line);
+}
+html[data-mode] .map-view section {
+    border-color: var(--line);
+}
+html[data-mode] .map-view .device-icon {
+    background: var(--action-bg);
+    color: var(--action-ink);
+}
+html[data-mode] .map-view .dot {
+    background: var(--accent);
+}
+html[data-mode] .map-view .range-track {
+    background: var(--line);
+}
+html[data-mode] .map-view .history-row {
+    background: transparent;
+    color: var(--ink);
+}
+html[data-mode] .map-view .history-row:hover {
+    background: var(--raised);
+}
+html[data-mode] .map-view .history-row.active {
+    background: var(--action-bg);
+    color: var(--action-ink);
+    font-weight: 600;
+}
+html[data-mode] .map-view .history-row span:last-child {
+    color: var(--muted);
+}
+html[data-mode] .map-view .playback button {
+    background: var(--raised);
+    border-color: transparent;
+    color: var(--ink);
+}
 html[data-mode] .map-view .playback .play-button {
     background: var(--action-bg);
     color: var(--action-ink);
+    border: 1px solid var(--accent-border);
+    font-weight: 700;
+}
+html[data-mode] .map-view .playback .loop-button {
+    font-size: 15px;
+    color: var(--muted);
+}
+html[data-mode] .map-view .playback .loop-button[aria-pressed="true"] {
+    background: var(--action-bg);
+    color: var(--action-ink);
+    border: 1px solid var(--accent-border);
+}
+html[data-mode] .map-view :is(.empty, .map-error) {
+    background: var(--surface);
+    border-color: var(--line);
+    color: var(--ink);
+}
+html[data-mode] .map-view .empty span { color: var(--muted); }
+html[data-mode] .map-view .toast {
+    background: var(--ink);
+    color: var(--surface);
+    border: 1px solid var(--line);
+}
+html[data-mode] .map-view dialog {
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    box-shadow: 0 18px 50px #18141f38;
+}
+html[data-mode] .map-view dialog::backdrop {
+    background: #1d1a2466;
+    backdrop-filter: blur(2px);
+}
+html[data-mode] .map-view dialog input {
+    background: var(--raised);
+    color: var(--ink);
     border-color: var(--line);
 }
-html[data-mode] .map-view #timeline { accent-color: var(--accent); }
+html[data-mode] .map-view :is(dialog a, .privacy-note a) {
+    color: var(--link, var(--accent));
+}
+html[data-mode] .map-view .inventory-row {
+    border-bottom-color: var(--line);
+}
+html[data-mode] .map-view .inventory-row .text-button {
+    margin-right: 11px;
+    font-weight: 600;
+}
+html[data-mode] .map-view .inventory-row small {
+    color: var(--muted);
+}
+html[data-mode] .map-view .hover-tip .maplibregl-popup-content {
+    background: var(--glass);
+    color: var(--ink);
+    border-color: var(--glass-line);
+}
+html[data-mode] .map-view .tip-body strong {
+    font-size: 13px;
+}
+html[data-mode] .map-view .tip-body span {
+    color: var(--muted);
+}
+
+/* Playback & chronological history cues (legend bead, histogram playhead, chapter pill, Marauder walker ribbon) */
+.overline-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.timeline-title-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+.chapter-badge, .playback-note {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--accent-border);
+    background: var(--action-bg);
+    color: var(--action-ink);
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0;
+    text-transform: none;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.age-legend {
+    font-variant-numeric: tabular-nums;
+}
+.age-legend i {
+    position: relative;
+    height: 6px;
+    border-radius: 999px;
+    box-shadow: inset 0 0 0 1px #00000018;
+}
+#legendCursor {
+    position: absolute;
+    top: 50%;
+    left: var(--cursor-pct, 100%);
+    width: 9px;
+    height: 9px;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: var(--cursor-color, var(--accent));
+    border: 2px solid var(--surface);
+    box-shadow: 0 1px 4px #0006;
+    pointer-events: none;
+    transition: left .08s linear;
+}
+.histogram-wrap {
+    position: relative;
+    margin: 7px 0 3px;
+}
+.histogram-wrap .histogram {
+    margin: 0;
+}
+.histogram-playhead {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    left: var(--playhead-pct, 100%);
+    width: 2px;
+    transform: translateX(-50%);
+    background: var(--focus);
+    border-radius: 2px;
+    box-shadow: 0 0 6px var(--accent-border);
+    pointer-events: none;
+}
+.histogram-playhead::before {
+    content: "";
+    position: absolute;
+    top: -3px;
+    left: 50%;
+    width: 6px;
+    height: 6px;
+    transform: translateX(-50%) rotate(45deg);
+    background: var(--focus);
+    border-radius: 1px;
+}
+
+/* Marauder scroll banner over active walker (preserves .maplibregl-marker position: absolute) */
+html[data-mode] .map-view .walker-banner {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 205px;
+    min-height: 28px;
+    width: max-content;
+    padding: 4px 10px 4px 8px;
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--pin-ink, var(--accent));
+    border-radius: 3px 10px 3px 10px;
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: 0 3px 12px #2c221b26, 0 1px 2px #00000018;
+    text-align: left;
+    line-height: 1.16;
+}
+.walker-banner::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--pin-ink, var(--accent));
+    box-shadow: 0 0 6px var(--pin-ink, var(--accent));
+}
+.walker-banner::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    bottom: -5px;
+    width: 8px;
+    height: 8px;
+    transform: translateX(-50%) rotate(45deg);
+    background: var(--surface);
+    border-right: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    pointer-events: none;
+}
+.walker-banner-copy {
+    display: block;
+    min-width: 0;
+}
+.walker-banner-copy strong {
+    display: block;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: -.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 168px;
+}
+.walker-banner-copy small {
+    display: block;
+    margin-top: 1px;
+    font-size: 9.5px;
+    font-weight: 550;
+    color: var(--muted);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.walker-banner[data-walking="true"]::before {
+    animation: walker-step-pulse .85s ease-in-out infinite alternate;
+}
+@keyframes walker-step-pulse {
+    from { transform: scale(.86); opacity: .72; }
+    to { transform: scale(1.22); opacity: 1; }
+}
+
 @media (max-width: 760px) {
     .map-actions > button { min-width: 40px; padding-inline: 8px; }
+    .observation-card { max-width: min(258px, calc(100vw - 68px)); padding: 10px 13px; }
+    .timeline-card { padding: 10px 13px max(11px, env(safe-area-inset-bottom)); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .walker-banner[data-walking="true"]::before { animation: none; }
+    #legendCursor { transition: none; }
 }
 
 html[data-mode="watercolor"] {
@@ -62,20 +388,30 @@ html[data-mode="watercolor"] {
     --water-paper: radial-gradient(ellipse at 14% 4%, #dba48518, transparent 54%),
                    radial-gradient(ellipse at 94% 98%, #8495ba17, transparent 56%);
 }
-html[data-mode="watercolor"] .map-view :is(header, aside, .observation-card, .timeline-card) {
+html[data-mode="watercolor"] .map-view :is(header, aside, .observation-card, .timeline-card, dialog) {
     background: var(--water-paper), var(--glass);
+}
+html[data-mode="watercolor"] .map-view #map {
+    background: #f1eddf;
 }
 html[data-mode="watercolor"] .map-view :is(.observation-time, .observation-label, .tracker-name) {
     color: var(--ink);
 }
-html[data-mode="watercolor"] .map-view .observation-time {
+html[data-mode="watercolor"] .map-view .observation-time,
+html[data-mode="watercolor"] .map-view .walker-banner-copy strong {
     font-family: Georgia, "Times New Roman", serif;
 }
 html[data-mode="watercolor"] .histogram div {
     border-radius: 2px 5px 2px 2px;
     opacity: .84;
 }
+html[data-mode="watercolor"] .map-view .walker-banner,
 html[data-mode="watercolor"] .map-view .tracker-map-pin {
+    background: var(--water-paper), #fbf5e9f7;
+    border-color: #cdbcae;
+    border-left-color: var(--pin-ink, #4a3556);
+}
+html[data-mode="watercolor"] .map-view .walker-banner::after {
     background: #fbf5e9;
     border-color: #cdbcae;
 }
@@ -94,6 +430,7 @@ html[data-mode="watercolor"] body:not(.map-view) h1 {
 }
 
 html[data-mode="street"] {
+    color-scheme: light;
     --line: #d6dde3;
     --surface: #ffffff;
     --raised: #edf1f4;
@@ -105,13 +442,15 @@ html[data-mode="street"] {
     --accent-soft: #28638a17;
     --accent-border: #28638a4a;
     --focus: #28638a;
-    --glass: #ffffff;
+    --link: #1f5578;
+    --glass: #fffffff7;
     --glass-line: #d6dde3;
-    --glass-shadow: 0 2px 7px #18304717;
+    --glass-shadow: 0 2px 10px #18304714;
     --radius: 10px;
     --blur: none;
 }
 html[data-mode="street"][data-theme="dark"] {
+    color-scheme: dark;
     --line: #3c4650;
     --surface: #202831;
     --raised: #293642;
@@ -123,11 +462,18 @@ html[data-mode="street"][data-theme="dark"] {
     --accent-soft: #82b6d61c;
     --accent-border: #82b6d64a;
     --focus: #94c6e4;
-    --glass: #202831;
+    --link: #94c6e4;
+    --glass: #202831f5;
     --glass-line: #3c4650;
-    --glass-shadow: 0 2px 8px #111b2466;
+    --glass-shadow: 0 2px 10px #111b2466;
 }
-html[data-mode="street"] .map-view :is(.observation-card, .map-buttons button, dialog) {
+html[data-mode="street"] .map-view #map {
+    background: #eef2f5;
+}
+html[data-mode="street"][data-theme="dark"] .map-view #map {
+    background: #171d24;
+}
+html[data-mode="street"] .map-view :is(.observation-card, .map-buttons button, .walker-banner, dialog) {
     border-radius: 9px;
 }
 html[data-mode="street"] .map-view .brand-icon {

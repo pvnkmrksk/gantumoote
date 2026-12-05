@@ -42,7 +42,9 @@
         params.set('lo', '0');
         params.set('hi', '1000');
         history.replaceState(null, '', '#' + params.toString());
-        location.reload();
+        if ($('deviceDialog').open) $('deviceDialog').close();
+        document.dispatchEvent(new CustomEvent('gantu:switch-device', {detail: {id}}));
+        load();
     }
 
     function showKeyForm(device) {

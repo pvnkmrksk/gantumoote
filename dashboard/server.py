@@ -159,7 +159,10 @@ class Handler(ShareRoutes, BaseHTTPRequestHandler):
         for key, value in (headers or {}).items():
             self.send_header(key, value)
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def bearer(self):
         value = self.headers.get("Authorization", "")
