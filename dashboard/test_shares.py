@@ -77,6 +77,7 @@ class ShareRouteTests(unittest.TestCase):
             self.assertIn(b"/shared/assets/shared-view.js", request("/shared", guest)[1])
             for route in ("/api/devices", "/api/history", "/api/packets", "/flash", "/shares", "/shares/inventory"):
                 self.assertEqual(request(route, guest)[0], 401)
+            self.assertEqual(request("/api/ble/live", guest)[0], 401)
             self.assertNotIn(b"WALK_BOOT", request("/", guest)[1])
             self.assertEqual(request("/shares/issue", guest, {"device_id": other, "start_day": "2026-11-28"})[0], 401)
             self.assertEqual(request("/api/devices/delete", guest, {"id": primary})[0], 401)

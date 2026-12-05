@@ -1,4 +1,130 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><link rel="manifest" href="/manifest.json"><title>Gantumoote · Sign in</title><style>body{font:16px system-ui;background:#141119;color:#eee4f0;color-scheme:dark;margin:12vh auto;padding:24px;max-width:420px}input,button{font:inherit;width:100%;box-sizing:border-box;padding:13px;margin:8px 0;border:1px solid #4b384e;background:#241b2c;color:#eee4f0;border-radius:8px}button{background:#ed8129;color:#1a101a}p{line-height:1.6;color:#b3a0bf}</style><h1>Gantumoote</h1><p>Enter the access code from the computer that runs Gantumoote.</p><form id="login"><input id="code" type="password" autocomplete="current-password" placeholder="Access code" required aria-label="Access code"><button>Open dashboard</button></form><p id="status"></p><script>
-async function login(code){document.getElementById('status').textContent='Connecting…';try{const r=await fetch('/session',{method:'POST',headers:{Authorization:'Bearer '+code}});if(r.ok){const p=new URLSearchParams(location.hash.slice(1));p.delete('access');try{localStorage.setItem('walk-access',code)}catch(_){}history.replaceState(null,'',p.toString()?'/#'+p.toString():'/');location.reload()}else document.getElementById('status').textContent='Access code was not accepted.'}catch(e){document.getElementById('status').textContent='Connection unavailable. Try again.'}}
-document.getElementById('login').onsubmit=e=>{e.preventDefault();login(document.getElementById('code').value.trim())};{const p=new URLSearchParams(location.hash.slice(1));if(p.has('access')){p.delete('access');history.replaceState(null,'',p.toString()?'/#'+p.toString():'/')}}let code=null;try{code=localStorage.getItem('walk-access')}catch(_){}if(code)login(code);
-</script></html>
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light dark">
+  <link rel="manifest" href="/manifest.json">
+  <title>Gantumoote · Sign in</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --background: #f0e9e2;
+      --surface: #fdfcf9;
+      --ink: #271f20;
+      --muted: #60565a;
+      --line: #ded7cf;
+      --accent: #93420c;
+      --button: #ffbf8b;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #17121c;
+        --surface: #221c28;
+        --ink: #f5eef5;
+        --muted: #c0b3c5;
+        --line: #4a3b4e;
+        --accent: #ffba80;
+        --button: #f4a668;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      min-height: 100dvh;
+      margin: 0;
+      display: grid;
+      place-items: center;
+      padding: 22px;
+      background: radial-gradient(ellipse at 50% 12%, color-mix(in srgb, var(--accent) 15%, var(--background)), var(--background) 67%);
+      color: var(--ink);
+      font: 16px/1.5 system-ui, sans-serif;
+    }
+    main {
+      width: min(100%, 430px);
+      padding: clamp(24px, 6vw, 36px);
+      border: 1px solid var(--line);
+      border-radius: 22px;
+      background: var(--surface);
+      box-shadow: 0 16px 55px #130a1a21;
+    }
+    img { display: block; border-radius: 12px; }
+    h1 { font-size: 30px; letter-spacing: -.04em; line-height: 1.15; margin: 17px 0 8px; }
+    p { margin: 0; color: var(--muted); }
+    form { margin-top: 25px; }
+    label { display: block; font-size: 14px; font-weight: 650; }
+    input, button {
+      font: inherit;
+      width: 100%;
+      min-height: 48px;
+      padding: 10px 13px;
+      border: 1px solid var(--line);
+      border-radius: 9px;
+    }
+    input { display: block; margin-top: 7px; color: var(--ink); background: var(--background); }
+    button {
+      margin-top: 12px;
+      color: #28170f;
+      background: var(--button);
+      border-color: transparent;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button:disabled { opacity: .7; cursor: wait; }
+    input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    #status:empty { display: none; }
+    #status { margin-top: 14px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <main>
+    <img src="/icon.svg" width="46" height="46" alt="">
+    <h1>Gantumoote</h1>
+    <p>Enter the access code from the computer that runs your dashboard.</p>
+    <form id="login">
+      <label for="code">Dashboard access code</label>
+      <input id="code" type="password" autocomplete="current-password" spellcheck="false" required>
+      <button id="submitCode">Open dashboard</button>
+    </form>
+    <p id="status" role="status"></p>
+  </main>
+  <script>
+    const input = document.getElementById('code');
+    const button = document.getElementById('submitCode');
+    const status = document.getElementById('status');
+    const view = new URLSearchParams(location.hash.slice(1));
+    if (view.has('access')) {
+      view.delete('access');
+      history.replaceState(null, '', view.toString() ? '/#' + view.toString() : '/');
+    }
+    async function login(code) {
+      if (!code || button.disabled) return;
+      button.disabled = true;
+      status.textContent = 'Signing in…';
+      try {
+        const response = await fetch('/session', {method: 'POST', headers: {Authorization: 'Bearer ' + code}});
+        if (!response.ok) {
+          status.textContent = 'Access code was not accepted.';
+          input.focus();
+          return;
+        }
+        try { localStorage.setItem('walk-access', code); } catch (error) {}
+        history.replaceState({gantuViewReload: true}, '');
+        location.reload();
+      } catch (error) {
+        status.textContent = 'Connection unavailable. Try again.';
+      } finally {
+        button.disabled = false;
+      }
+    }
+    document.getElementById('login').onsubmit = event => {
+      event.preventDefault();
+      login(input.value.trim());
+    };
+    try {
+      const code = localStorage.getItem('walk-access');
+      if (code) login(code);
+    } catch (error) {}
+  </script>
+</body>
+</html>

@@ -47,6 +47,27 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(self.portal.history(ident)["report_count"], 1)
         self.assertEqual((self.root / json.loads(d["config"])["key_file"]).stat().st_mode & 0o777, 0o600)
 
+    def test_all_trackers_preserves_device_identity_and_received_time(self):
+        second = self.portal.add({"name": "Second", "private_key": self.key(2)})["id"]
+        sighting = {"timestamp": "2026-01-01T00:00:00Z", "latitude": 1, "longitude": 2, "accuracy_m": 3}
+        with patch("dashboard.portal.now", return_value="2026-01-02T03:04:05+00:00"):
+            for ident in (self.primary, second):
+                self.portal.save_reports(self.portal.device(ident), [sighting])
+        with patch("dashboard.portal.now", return_value="2026-01-03T03:04:05+00:00"):
+            self.portal.save_reports(self.portal.device(self.primary), [sighting])
+
+        overview = self.portal.history("all")
+        self.assertEqual(overview["device_count"], 2)
+        self.assertEqual({r["device_id"] for r in overview["reports"]}, {self.primary, second})
+        self.assertEqual({r["device_name"] for r in overview["reports"]}, {"Main", "Second"})
+        device = self.portal.inventory()["devices"][0]
+        self.assertEqual(device["latest_report_at"], "2026-01-01T00:00:00+00:00")
+        self.assertEqual(device["last_received_at"], "2026-01-02T03:04:05+00:00")
+        self.assertEqual(device["checked_at"], "2026-01-03T03:04:05+00:00")
+
+        self.portal.delete({"id": second})
+        self.assertEqual([r["device_id"] for r in self.portal.history("all")["reports"]], [self.primary])
+
     def test_rename_keeps_history_and_leaves_hubble_names_to_hubble(self):
         d = self.portal.device(self.primary)
         report = {"timestamp": "2026-01-01T00:00:00Z", "latitude": 1, "longitude": 2, "accuracy_m": 3}
@@ -74,13 +95,99 @@ class PortalTests(unittest.TestCase):
         result = SimpleNamespace(
             stdout=json.dumps({"ok": True, "devices": {self.primary: [report], ident: [other]}})
         )
+        notifications = []
         with patch("dashboard.portal.subprocess.run", return_value=result) as worker:
-            self.portal.apple(threading.Event(), lambda *args: None)
-            self.portal.apple(threading.Event(), lambda *args: None)
+            self.portal.apple(threading.Event(), lambda *args: notifications.append(args))
+            self.portal.apple(threading.Event(), lambda *args: notifications.append(args))
         self.assertEqual(worker.call_count, 1)
+        self.assertEqual({args[2] for args in notifications}, {self.primary, ident})
         self.assertEqual(len(json.loads(worker.call_args.kwargs["input"])), 2)
         self.assertEqual(self.portal.history()["reports"][0]["latitude"], 1)
         self.assertEqual(self.portal.history(ident)["reports"][0]["latitude"], 4)
+
+    def test_apple_interval_is_persisted_and_manual_requests_share_one_fetch(self):
+        from types import SimpleNamespace
+
+        def fetch(*args, **kwargs):
+            self.assertEqual(self.portal.request_apple_fetch({})["state"], "polling")
+            return SimpleNamespace(stdout=json.dumps({"ok": True, "devices": {}}))
+
+        with patch("dashboard.portal.time.time", return_value=1000), patch(
+            "dashboard.portal.subprocess.run", side_effect=fetch
+        ) as worker:
+            self.portal.apple(threading.Event(), lambda *args: None)
+            self.assertEqual(self.portal.inventory()["apple_poll_minutes"], 20)
+            self.assertAlmostEqual(self.portal.apple_next, 2200, delta=1)
+            self.portal.configure_apple_poll({"minutes": 45})
+            self.assertAlmostEqual(self.portal.apple_next, 3700, delta=1)
+            self.assertEqual(Portal(self.root).inventory()["apple_poll_minutes"], 45)
+            self.portal.apple(threading.Event(), lambda *args: None)
+            self.assertEqual(worker.call_count, 1)
+            queued = self.portal.request_apple_fetch({})
+            self.assertEqual(queued["state"], "queued")
+            self.assertEqual(self.portal.request_apple_fetch({}), queued)
+            self.portal.apple(threading.Event(), lambda *args: None)
+            self.assertEqual(self.portal.apple_fetch_status(), {
+                "id": queued["id"], "state": "ok", "added": 0,
+            })
+            self.portal.apple(threading.Event(), lambda *args: None)
+            self.assertEqual(worker.call_count, 2)
+            self.assertAlmostEqual(self.portal.apple_next, 3700, delta=1)
+
+    def test_manual_apple_fetch_and_interval_changes_respect_retry_after(self):
+        from types import SimpleNamespace
+
+        response = {"ok": False, "error": "ProviderError", "http_status": 429, "retry_after": 2400}
+        result = SimpleNamespace(stdout=json.dumps(response))
+        with patch("dashboard.portal.time.time", return_value=1000), patch(
+            "dashboard.portal.subprocess.run", return_value=result
+        ) as worker:
+            self.portal.apple(threading.Event(), lambda *args: None)
+            self.assertEqual(self.portal.apple_next, 3400)
+            self.portal.configure_apple_poll({"minutes": 1})
+            self.assertEqual(self.portal.apple_next, 3400)
+            with self.assertRaisesRegex(ValueError, "backing off"):
+                self.portal.request_apple_fetch({})
+            self.portal.apple(threading.Event(), lambda *args: None)
+            self.assertEqual(worker.call_count, 1)
+
+    def test_apple_retries_a_rejected_saved_session_until_it_recovers(self):
+        from types import SimpleNamespace
+
+        responses = [
+            {"ok": False, "error": "UnauthorizedError", "http_status": 401, "retry_after": 1800},
+            {"ok": False, "error": "UnauthorizedError", "http_status": 403},
+            {"ok": True, "devices": {}},
+        ]
+        stop = threading.Event()
+        push = lambda *_: None
+        with patch("dashboard.portal.time.time", return_value=1000) as clock, patch(
+            "dashboard.portal.subprocess.run",
+            side_effect=[SimpleNamespace(stdout=json.dumps(result)) for result in responses],
+        ) as worker:
+            self.portal.apple(stop, push)
+            self.assertEqual(self.portal.device(self.primary)["state"], "backoff")
+            self.assertIsNone(self.portal.inventory()["apple_sign_in_reason"])
+            self.assertEqual(self.portal.apple_next, 2800)
+            self.assertEqual(self.portal.apple_fetch_status()["state"], "backoff")
+            with self.assertRaisesRegex(ValueError, "backing off"):
+                self.portal.request_apple_fetch({})
+            clock.return_value = 2799
+            self.portal.apple(stop, push)
+            self.assertEqual(worker.call_count, 1)
+
+            clock.return_value = 2800
+            self.portal.apple(stop, push)
+            self.assertEqual(worker.call_count, 2)
+            self.assertEqual(self.portal.device(self.primary)["state"], "backoff")
+            self.assertEqual(self.portal.apple_next, 4000)
+
+            clock.return_value = 4000
+            self.portal.apple(stop, push)
+            self.assertEqual(worker.call_count, 3)
+            self.assertEqual(self.portal.device(self.primary)["state"], "ok")
+            self.assertEqual(self.portal.apple_fetch_status()["state"], "ok")
+            self.assertEqual(self.portal.apple_failures, 0)
 
     def connect(self):
         self.portal.connect({"org_id": "org-test", "token": "synthetic-token"})
@@ -198,8 +305,15 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(self.portal.history(d["id"])["report_count"], 1)
         self.assertEqual(len(self.portal.packets(d["id"])["packets"]), 1)
         p = {"device": {"id": "one", "timestamp": 1700000001, "payload": "AwQ="}}
-        self.portal.ingest_packets(con, [p])
-        self.assertEqual(self.portal.history(d["id"])["report_count"], 1)
+        arrived = "2099-01-01T00:00:00+00:00"
+        with patch("dashboard.portal.now", return_value=arrived):
+            self.portal.ingest_packets(con, [p])
+        with patch("dashboard.portal.now", return_value="2099-01-02T00:00:00+00:00"):
+            self.portal.ingest_packets(con, [p])
+        history = self.portal.history(d["id"])
+        self.assertEqual(history["report_count"], 1)
+        self.assertEqual(history["last_received_at"], arrived)
+        self.assertEqual(self.portal.inventory()["devices"][1]["last_received_at"], arrived)
         self.assertEqual(len(self.portal.packets(d["id"])["packets"]), 2)
 
     def test_sensor_payload_in_archived_packets_without_location(self):

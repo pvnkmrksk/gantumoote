@@ -13,6 +13,18 @@ Start with a tag that already advertises on the network you chose in the
 [programming guide](https://github.com/pvnkmrksk/gantu-tag/blob/main/docs/programming.md#network-payloads). The Pi or laptop needs internet access to
 fetch reports. The tags can be anywhere a relay hears them.
 
+Choose **All trackers** to see each tag’s latest location in the selected time window. Turn on
+**Show tracks for all trackers** under Map appearance to see their paths. The tracker picker
+shows report age and marks newly received reports with a dot until you view that tracker on this
+browser. Notifications open the tracker that sent the report.
+
+Switching trackers keeps the map open. The first visit shows a loading indicator while the host
+sends the sightings. Return to one of the last 24 opened tracker views to see its sightings and any
+Hubble packets immediately while the dashboard checks the host for changes. The open view updates
+as new reports arrive, and the dashboard checks previously opened views in the background when its
+device list shows new data. The cache lives in the current browser tab’s memory and clears on
+reload or when the tab closes.
+
 ## 1. Start the dashboard
 
 On a Pi, use **64-bit Raspberry Pi OS**. On a laptop, use macOS or Linux. Use Python **3.11–3.13**
@@ -92,11 +104,24 @@ standard base64 matching the advert you burned into the tag.
    explains account requirements.
 4. Start the dashboard again. Open **Devices & connections → Add OpenHaystack tag**. Enter a
    name and paste the tag's private key. Add one entry for each tag. The saved tag keys use the
-   same Apple session, and the dashboard fetches them in a batch about once a minute.
+   same Apple session, and the dashboard fetches them in a batch every 20 minutes by default.
+   See the [polling lab record](https://pvnkmrksk.github.io/gantu-tag/lab-records/2026-11-22-find-my-polling.html) for the evidence behind that interval.
+   Frequent fetches can lead Apple to throttle requests or suspend account access.
+   Keep a backup of the tag keys so collection can resume after Apple sign-in is restored.
+   Change the poll interval under **Devices & connections → Collection**. **Fetch now**, reloading
+   the dashboard, or pulling down on the top toolbar on a touch screen request an immediate batch.
+   A manual fetch starts the next polling interval when it runs.
 
-If you see **Sign-in needed**, stop the dashboard, rerun `dashboard/.venv/bin/python -m dashboard.apple login`
-as the same user, then start the dashboard again. An old sighting with a recent successful
-check can simply mean no relay has reported a new position.
+When Apple rejects a saved session during a report fetch, the map shows **Retry scheduled**.
+The Pi tries the saved session again using the collector's backoff and resumes its regular poll
+interval after a successful check. A missing or incompatible session still requires sign-in.
+
+Click **Sign-in needed** on the map or **Devices & connections → Collection → Sign in to Apple**.
+Use the configured HTTPS dashboard address or the host's loopback address. Enter your Apple Account
+email and password and, if requested, approve the prompt on your trusted device and enter its six-digit
+code. The dashboard host sends the credentials to Apple and saves only the password-free session.
+Collection resumes automatically. The terminal login command above is also available on the host.
+An old sighting with a recent successful check can mean no relay has reported a new position.
 
 ### Hubble
 
@@ -264,6 +289,10 @@ access code stays with the owner.
 
 ## Flash history and Pi BLE
 
+The signed-in map shows **Pi BLE** beside the latest mapped observation. It refreshes every ten seconds.
+Expand it for last-heard times and signal strength of tags heard by the Pi. The receiver works during
+Apple Find My sign-in outages. A local BLE reception shows that the Pi heard the tag nearby.
+
 Sign in with the normal dashboard access code and open **Devices & connections → Flash history & Pi BLE**.
 The table shows confirmed OTP records, prepared tag-specific files and the last advertisement
 heard locally by the Pi. Download a prepared config for the physical unit you are about to program.
@@ -302,6 +331,8 @@ packet arrivals and counts, reception gaps with a five-gap rolling median, and r
 points with centered weighted averages over up to nine readings. The curves break across long reception gaps. Selected tags that stay silent get an empty row. The terminal prints one line
 per advert when piped or run with `--plain`. Link `dashboard/pi/gantu-ble` into `~/.local/bin/` to use `gantu-ble`
 from any directory.
+The terminal keeps the latest Hubble voltage, temperature and advertising count visible alongside Find My.
+Plain output adds those readings to each authenticated Hubble sensor packet.
 
 Regenerate a private PNG without starting Bluetooth discovery. Use `latest` for the newest recording by
 start time, or pass the exact TSV path printed by the logger. Quoting the tilde lets the Pi expand it.

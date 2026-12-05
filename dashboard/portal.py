@@ -21,22 +21,16 @@ from urllib.parse import quote, urlencode
 from urllib.error import HTTPError
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from .apple import BrowserSignIn
+from .hubble_ble import TEMP_UNIT, VCC_UNIT, parse_sensors
 from .settings import PROJECT, REGISTRY, write_private
 
-# The gantu sensor payload, as in gantu-tag's tools/hubble_decode.py and configs/hubble-template.cfg.
-VCC_UNIT, TEMP_UNIT = 0.03125, 0.01  # V and degC per count
+DEFAULT_APPLE_POLL_MINUTES = 20
+ALL_TRACKERS = "all"
+
 # The chip's temperature unit is global, so a tag that also sends temperature in its Find My status byte
 # (0.5 degC steps) sends Hubble's 2-byte temperature in 0.5 degC too. Set per Hubble device.
 HUBBLE_TEMP_UNITS = (0.01, 0.5)
-
-
-def parse_sensors(payload: bytes, temp_unit: float = TEMP_UNIT) -> dict:
-    """7-byte gantu sensor payload: VCC (1), temperature (2, signed), advertising count (4); little-endian."""
-    if len(payload) != 7:
-        raise ValueError(f"expected 7 bytes, got {len(payload)}")
-    return {"vcc_v": round(payload[0] * VCC_UNIT, 3),
-            "temp_c": round(int.from_bytes(payload[1:3], "little", signed=True) * temp_unit, 2),
-            "adv_count": int.from_bytes(payload[3:7], "little")}
 
 
 # What an OpenHaystack tag puts in its Find My status byte (advert byte 6), which finders copy into
@@ -132,16 +126,29 @@ class Portal:
                     next_poll REAL DEFAULT 0, next_discovery REAL DEFAULT 0,
                     state TEXT DEFAULT 'waiting', error TEXT, failures INTEGER DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS collector_settings (
+                    key TEXT PRIMARY KEY, value INTEGER NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS packets (
                     device_id TEXT, fingerprint TEXT, observed_at TEXT, payload TEXT,
                     PRIMARY KEY(device_id, fingerprint)
                 );
+                CREATE TABLE IF NOT EXISTS hubble_receipts (
+                    device_id TEXT PRIMARY KEY, received_at TEXT NOT NULL
+                );
             """)
             if "deleted" not in {row["name"] for row in c.execute("PRAGMA table_info(devices)")}:
                 c.execute("ALTER TABLE devices ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0")
+            setting = c.execute(
+                "SELECT value FROM collector_settings WHERE key='apple_poll_minutes'"
+            ).fetchone()
+        self.apple_poll_minutes = setting[0] if setting else DEFAULT_APPLE_POLL_MINUTES
         self.apple_next = 0
         self.apple_failures = 0
-        self.apple_login = False
+        self.apple_login = None
+        self.apple_sign_in = BrowserSignIn(self.apple_signed_in)
+        self.apple_running = False
+        self.apple_progress = {"state": "idle"}
 
     def db(self):
         c = sqlite3.connect(self.path, timeout=15, factory=ClosingConnection)
@@ -173,6 +180,8 @@ class Portal:
     def history(self, ident=None):
         with self.lock:
             ident = ident or self.default
+            if ident == ALL_TRACKERS:
+                return self.combined_history()
             if ident:
                 return self.device_history(self.device(ident))
         return {
@@ -186,11 +195,32 @@ class Portal:
             "collector": {"state": "idle", "error": None, "next_poll_at": None},
         }
 
+    def combined_history(self):
+        devices = self.devices()
+        histories = [self.device_history(device) for device in devices]
+        reports = [
+            {**report, "device_id": history["device_id"], "device_name": history["tag"], "provider": history["provider"]}
+            for history in histories for report in history["reports"]
+        ]
+        reports.sort(key=lambda report: (report["timestamp"], report["device_id"]))
+        return {
+            "device_id": ALL_TRACKERS,
+            "tag": "All trackers",
+            "provider": None,
+            "device_count": len(devices),
+            "reports": reports,
+            "report_count": len(reports),
+            "checked_at": max((h["checked_at"] for h in histories if h["checked_at"]), default=None),
+            "latest_observation": reports[-1]["timestamp"] if reports else None,
+            "collector": {"state": "overview", "error": None, "next_poll_at": None},
+        }
+
     def device_history(self, d):
         reports = []
+        last_received = None
         cfg = json.loads(d["config"])
         fmt = cfg.get("status_format")
-        if cfg.get("database"):
+        if cfg.get("database") and self.path_for(d).is_file():
             with location_db(self.path_for(d)) as c:
                 for *row, status in c.execute(
                     "SELECT timestamp,latitude,longitude,accuracy_m,status FROM sightings ORDER BY timestamp,latitude,longitude,accuracy_m"
@@ -204,8 +234,16 @@ class Portal:
                     reports.append(report)
                 row = c.execute("SELECT value FROM meta WHERE key='checked_at'").fetchone()
                 checked = row[0] if row else d["checked_at"]
+                last_received = c.execute("SELECT max(first_fetched_at) FROM sightings").fetchone()[0]
         else:
             checked = d["checked_at"]
+        if d["provider"] == "hubble":
+            with self.db() as c:
+                received = c.execute(
+                    "SELECT coalesce((SELECT received_at FROM hubble_receipts WHERE device_id=?), max(observed_at))"
+                    " FROM packets WHERE device_id=?", (d["id"], d["id"])
+                ).fetchone()[0]
+            last_received = max(filter(None, (last_received, received)), default=None)
         unit = hubble_temp_unit(cfg) if d["provider"] == "hubble" else None
         if unit and reports:
             # A Hubble sighting is the relay's fix for one packet: give it that packet's temperature.
@@ -227,6 +265,7 @@ class Portal:
             "reports": reports,
             "report_count": len(reports),
             "checked_at": checked,
+            "last_received_at": last_received,
             "latest_observation": reports[-1]["timestamp"] if reports else None,
             "collector": {
                 "state": d["state"],
@@ -239,26 +278,45 @@ class Portal:
 
     def inventory(self):
         items = []
+        with self.db() as c:
+            packets = {r["device_id"]: r for r in c.execute("""
+                SELECT packets.device_id, count(*) AS count, max(observed_at) AS observed,
+                       coalesce(hubble_receipts.received_at, max(observed_at)) AS received
+                FROM packets LEFT JOIN hubble_receipts ON packets.device_id=hubble_receipts.device_id
+                GROUP BY packets.device_id
+            """)}
+            connections = [dict(r) for r in c.execute("SELECT id,org_id,state,error FROM connections")]
         for d in self.devices():
-            h = self.device_history(d)
-            with self.db() as c:
-                n = c.execute("SELECT count(*) FROM packets WHERE device_id=?", (d["id"],)).fetchone()[0]
+            cfg = json.loads(d["config"])
+            count, latest, received, checked = 0, None, None, d["checked_at"]
+            if cfg.get("database") and self.path_for(d).is_file():
+                with location_db(self.path_for(d)) as c:
+                    count, latest, received = c.execute(
+                        "SELECT count(*), max(timestamp), max(first_fetched_at) FROM sightings"
+                    ).fetchone()
+                    row = c.execute("SELECT value FROM meta WHERE key='checked_at'").fetchone()
+                    checked = row[0] if row else checked
+            packet = packets.get(d["id"])
             items.append(
                 {k: d[k] for k in ("id", "name", "provider", "active", "state", "error")}
                 | {
-                    "report_count": h["report_count"],
-                    "packet_count": n,
-                    "checked_at": h["checked_at"],
-                    "latest_observation": h["latest_observation"],
+                    "report_count": count,
+                    "packet_count": packet["count"] if packet else 0,
+                    "checked_at": checked,
+                    "latest_observation": latest,
+                    "latest_report_at": max(filter(None, (latest, packet["observed"] if packet else None)), default=None),
+                    "last_received_at": max(filter(None, (received, packet["received"] if packet else None)), default=None),
                     "key_saved": d["provider"] == "hubble" and self.hubble_key_path(d["id"]).is_file(),
-                    "status_format": h["status_format"],
-                    "temp_unit": h["temp_unit"],
+                    "status_format": cfg.get("status_format"),
+                    "temp_unit": hubble_temp_unit(cfg) if d["provider"] == "hubble" else None,
                 }
             )
-        with self.db() as c:
-            connections = [dict(r) for r in c.execute("SELECT id,org_id,state,error FROM connections")]
         default = items[0]["id"] if items else None
-        return {"devices": items, "connections": connections, "default_device": default}
+        return {
+            "devices": items, "connections": connections, "default_device": default,
+            "apple_poll_minutes": self.apple_poll_minutes,
+            "apple_sign_in_reason": self.apple_login,
+        }
 
     def add(self, data):
         name = str(data.get("name", "")).strip()
@@ -489,17 +547,87 @@ class Portal:
             c.execute("UPDATE devices SET checked_at=? WHERE id=?", (now(), d["id"]))
         return added
 
+    def configure_apple_poll(self, data):
+        minutes = data.get("minutes")
+        if type(minutes) is not int or not 1 <= minutes <= 1440:
+            raise ValueError("Enter a whole number from 1 to 1440 minutes.")
+        with self.lock:
+            next_poll = self.apple_next
+            with self.db() as c:
+                c.execute(
+                    "INSERT OR REPLACE INTO collector_settings VALUES('apple_poll_minutes',?)", (minutes,)
+                )
+                if next_poll and not (self.apple_failures or self.apple_login):
+                    next_poll = max(time.time(), next_poll + 60 * (minutes - self.apple_poll_minutes))
+                    c.execute(
+                        "UPDATE devices SET next_poll=? WHERE provider='openhaystack' AND state='ok'"
+                        " AND active=1 AND deleted=0",
+                        (next_poll,),
+                    )
+            self.apple_poll_minutes = minutes
+            self.apple_next = next_poll
+        return {"minutes": minutes}
+
+    def request_apple_sign_in(self, data):
+        with self.lock:
+            if data.get("action") == "start" and self.apple_running:
+                raise ValueError("Apple is checking for reports. Try signing in again after that check finishes.")
+            return self.apple_sign_in.request(data)
+
+    def apple_signed_in(self):
+        with self.lock:
+            # A new session clears an authorization failure. Honor any active fetch backoff.
+            if self.apple_login or not self.apple_failures:
+                self.apple_next = 0
+                self.apple_failures = 0
+                self.apple_progress = {"id": uuid.uuid4().hex, "state": "queued"}
+            self.apple_login = None
+
+    def apple_fetch_status(self):
+        with self.lock:
+            return dict(self.apple_progress)
+
+    def request_apple_fetch(self, _data):
+        with self.lock:
+            if self.apple_login:
+                raise ValueError("Apple sign-in is needed before fetching again.")
+            if self.apple_running or self.apple_progress["state"] == "queued":
+                return self.apple_fetch_status()
+            if self.apple_failures and time.time() < self.apple_next:
+                raise ValueError("Apple fetching is backing off. Try again after the next scheduled check.")
+            if not any(d["active"] and d["provider"] == "openhaystack" for d in self.devices()):
+                return {"state": "idle"}
+            self.apple_next = 0
+            self.apple_progress = {"id": uuid.uuid4().hex, "state": "queued"}
+            return self.apple_fetch_status()
+
     def apple(self, stop, push):
-        ds = [d for d in self.devices() if d["provider"] == "openhaystack" and d["active"]]
-        if not ds or time.time() < self.apple_next:
-            return
-        if self.apple_login:
-            newly_added = [d["id"] for d in ds if d["state"] != "needs_login"]
-            if newly_added:
-                self.status(newly_added, "needs_login", "AppleLoginRequired")
-            return
+        with self.lock:
+            if self.apple_running or time.time() < self.apple_next or self.apple_sign_in.active():
+                return
+            ds = [d for d in self.devices() if d["provider"] == "openhaystack" and d["active"]]
+            if not ds:
+                if self.apple_progress["state"] == "queued":
+                    self.apple_progress = {**self.apple_progress, "state": "idle"}
+                return
+            if self.apple_login:
+                newly_added = [d["id"] for d in ds if d["state"] != "needs_login"]
+                if newly_added:
+                    self.status(newly_added, "needs_login", self.apple_login)
+                return
+            self.status([d["id"] for d in ds], "polling")
+            self.apple_next = 0
+            self.apple_running = True
+            batch_id = self.apple_progress.get("id") if self.apple_progress["state"] == "queued" else uuid.uuid4().hex
+            self.apple_progress = {"id": batch_id, "state": "polling"}
+        try:
+            self.fetch_apple(ds, push)
+        finally:
+            with self.lock:
+                self.apple_running = False
+
+    def fetch_apple(self, ds, push):
         ids = [d["id"] for d in ds]
-        self.status(ids, "polling")
         start = time.monotonic()
         try:
             items = [{"id": d["id"], **json.loads(d["config"])} for d in ds]
@@ -513,18 +641,23 @@ class Portal:
             )
             data = json.loads(result.stdout)
             if not data.get("ok"):
-                if data.get("http_status") in (401, 403) or data.get("error") in (
+                error = data.get("error") or "FetchError"
+                # Apple's report service may accept the same saved session on a later check.
+                if error in (
                     "AppleLoginRequired",
-                    "UnauthorizedError",
+                    "AppleSetupRequired",
+                    "AppleSessionMissing",
+                    "AppleIdentityMismatch",
                     "InvalidCredentialsError",
                     "InvalidStateError",
                 ):
-                    self.apple_login = True
-                    self.status(ids, "needs_login", data.get("error"))
+                    with self.lock:
+                        self.apple_login = error
+                        self.status(ids, "needs_login", self.apple_login)
+                        self.apple_progress = {**self.apple_progress, "state": "needs_login"}
                     return
-                raise ProviderError(
-                    data.get("error", "FetchError"), data.get("http_status"), data.get("retry_after")
-                )
+                raise ProviderError(error, data.get("http_status"), data.get("retry_after"))
+            new_sightings = 0
             for d in ds:
                 with self.lock:
                     try:
@@ -533,20 +666,29 @@ class Portal:
                     except ValueError:
                         continue
                     added = self.save_reports(d, data["devices"].get(d["id"], []))
+                new_sightings += added
                 if added:
                     push(
-                        d["name"] + ": new location report", f"{added} new sighting(s). Open the map to view."
+                        d["name"] + ": new location report", f"{added} new sighting(s).",
+                        d["id"],
                     )
-            delay = max(1, 60 - (time.monotonic() - start))
-            self.apple_failures = 0
-            self.status(ids, "ok", delay=delay)
+            with self.lock:
+                delay = max(1, 60 * self.apple_poll_minutes - (time.monotonic() - start))
+                self.apple_failures = 0
+                self.apple_next = time.time() + delay
+                self.status(ids, "ok", delay=delay)
+                self.apple_progress = {**self.apple_progress, "state": "ok", "added": new_sightings}
         except Exception as e:
-            self.apple_failures += 1
-            delay = min(3600, 300 * 2 ** min(self.apple_failures - 1, 4))
-            if isinstance(e, ProviderError) and e.code == 429:
-                delay = max(delay, 900, e.retry)
-            self.status(ids, "backoff", e.name if isinstance(e, ProviderError) else type(e).__name__, delay)
-        self.apple_next = time.time() + delay
+            with self.lock:
+                self.apple_failures += 1
+                backoff = min(3600, 300 * 2 ** min(self.apple_failures - 1, 4))
+                delay = max(60 * self.apple_poll_minutes, backoff)
+                if isinstance(e, ProviderError):
+                    delay = max(delay, e.retry, 900 if e.code == 429 else 0)
+                self.apple_next = time.time() + delay
+                self.status(ids, "backoff", e.name if isinstance(e, ProviderError) else type(e).__name__, delay)
+                retry_at = datetime.fromtimestamp(self.apple_next, timezone.utc).isoformat()
+                self.apple_progress = {**self.apple_progress, "state": "backoff", "retry_at": retry_at}
 
     def hubble_request(self, con, path, cursor=None, query=None):
         token = json.loads((self.root / con["secret_file"]).read_text())["token"]
@@ -609,11 +751,11 @@ class Portal:
                 return
         raise ValueError("Device discovery exceeded page limit")
 
-    def ingest_packets(self, con, packets, skip_unknown=False):
+    def ingest_packets(self, con, packets, skip_unknown=False, received=None):
         with self.lock:
-            return self.store_hubble_packets(con, packets, skip_unknown)
+            return self.store_hubble_packets(con, packets, skip_unknown, received)
 
-    def store_hubble_packets(self, con, packets, skip_unknown=False):
+    def store_hubble_packets(self, con, packets, skip_unknown=False, received=None):
         with self.db() as c:
             devices = c.execute(
                 """SELECT * FROM devices WHERE provider='hubble'
@@ -644,9 +786,15 @@ class Portal:
             encoded = json.dumps(packet, sort_keys=True, separators=(",", ":"))
             fingerprint = hashlib.sha256(encoded.encode()).hexdigest()
             with self.db() as c:
-                added += c.execute(
-                    "INSERT OR IGNORE INTO packets VALUES(?,?,?,?)", (d["id"], fingerprint, ts, encoded)
+                inserted = c.execute(
+                    "INSERT OR IGNORE INTO packets(device_id,fingerprint,observed_at,payload) "
+                    "VALUES(?,?,?,?)", (d["id"], fingerprint, ts, encoded)
                 ).rowcount
+                if inserted:
+                    c.execute("INSERT OR REPLACE INTO hubble_receipts VALUES(?,?)", (d["id"], now()))
+            added += inserted
+            if inserted and received is not None:
+                received[d["id"]] = (d["name"], received.get(d["id"], (None, 0))[1] + inserted)
             loc = packet.get("location") or {}
             if (
                 loc.get("timestamp")
@@ -699,8 +847,9 @@ class Portal:
                         {"start": int(time.time()) - 7 * 86400},
                     )
                     packets = body.get("packets", [])
+                    received = {}
                     try:
-                        added = self.ingest_packets(con, packets)
+                        self.ingest_packets(con, packets, received=received)
                     except UndiscoveredDevice:
                         # Most likely registered since the last discovery: look again now, then skip
                         # packets from any device the organization still doesn't list.
@@ -710,15 +859,12 @@ class Portal:
                                 "UPDATE connections SET next_discovery=? WHERE id=?",
                                 (time.time() + 300, con["id"]),
                             )
-                        added = self.ingest_packets(con, packets, skip_unknown=True)
+                        self.ingest_packets(con, packets, skip_unknown=True, received=received)
                     # Advance only after durable idempotent writes to every device database.
                     with self.db() as c:
                         c.execute("UPDATE connections SET cursor=? WHERE id=?", (next_cursor, con["id"]))
-                    if added:
-                        push(
-                            "Hubble: packets received",
-                            f"{added} new packet(s) saved. Open the portal to view.",
-                        )
+                    for ident, (name, count) in received.items():
+                        push(name + ": Hubble packets received", f"{count} new packet(s) saved.", ident)
                     if not packets or retry or not next_cursor or next_cursor == cursor:
                         delay = max(60, retry)
                         break

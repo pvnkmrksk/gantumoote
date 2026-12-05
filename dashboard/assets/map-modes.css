@@ -42,17 +42,36 @@ html[data-mode] .map-view :is(header, aside, .observation-card, .timeline-card) 
     box-shadow: var(--glass-shadow);
     color: var(--ink);
 }
-html[data-mode] .map-view button {
+html[data-mode] .map-view :where(button):not(.status-pill) {
     background: var(--surface);
     border-color: var(--line);
     color: var(--ink);
 }
-html[data-mode] .map-view button:hover:not(:disabled) {
+html[data-mode] .map-view :where(button):not(.status-pill):hover:not(:disabled) {
     background: var(--raised);
 }
-html[data-mode] .map-view .icon-button {
+html[data-mode] .map-view .icon-button:not(.refresh-button) {
     background: var(--raised);
     border-color: transparent;
+}
+html[data-mode] .map-view .refresh-button {
+    background: var(--action-bg);
+    color: var(--action-ink);
+    border-color: var(--accent-border);
+    font-weight: 650;
+}
+html[data-mode] .map-view .dialog-nav button {
+    background: transparent;
+    color: var(--muted);
+    border-color: transparent;
+}
+html[data-mode] .map-view .dialog-nav button[aria-pressed="true"] {
+    background: var(--action-bg);
+    color: var(--action-ink);
+    border-color: var(--accent-border);
+}
+html[data-mode] .map-view .danger-action {
+    color: var(--danger);
 }
 html[data-mode] .map-view .wide-button {
     background: var(--raised);
@@ -381,6 +400,11 @@ html[data-mode="watercolor"] {
     --focus: #665783;
     --link: #54466f;
     --live: #375f54;
+    --recency-fresh: #3c3056;
+    --recency-recent: #5f4564;
+    --recency-older: #736379;
+    --recency-stale: #7e737b;
+    --unseen: #8b4c2d;
     --glass: #fcf7ecf7;
     --glass-line: #dfd1bd;
     --glass-shadow: 0 2px 10px #51433219;
@@ -443,6 +467,11 @@ html[data-mode="street"] {
     --accent-border: #28638a4a;
     --focus: #28638a;
     --link: #1f5578;
+    --recency-fresh: #16496b;
+    --recency-recent: #2c6284;
+    --recency-older: #566a7c;
+    --recency-stale: #6a7886;
+    --unseen: #1f6b97;
     --glass: #fffffff7;
     --glass-line: #d6dde3;
     --glass-shadow: 0 2px 10px #18304714;
@@ -463,6 +492,11 @@ html[data-mode="street"][data-theme="dark"] {
     --accent-border: #82b6d64a;
     --focus: #94c6e4;
     --link: #94c6e4;
+    --recency-fresh: #cfe8f8;
+    --recency-recent: #9ecae6;
+    --recency-older: #98aec2;
+    --recency-stale: #889aa9;
+    --unseen: #7dc4f0;
     --glass: #202831f5;
     --glass-line: #3c4650;
     --glass-shadow: 0 2px 10px #111b2466;

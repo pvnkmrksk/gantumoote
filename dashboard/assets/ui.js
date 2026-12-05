@@ -6,18 +6,32 @@
     const T = window.WalkTrajectory;
     const mapView = window.GantuMapView;
     let archive = boot.history;
+    $('deviceName').textContent = archive.tag;
+    document.title = archive.tag + ' · Live map';
 
     const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
     const defaults = {
         window: 'all', from: '', to: '', accuracy: 'all', gap: 30,
         theme: 'light', mode: mapView.saved(), smooth: false, median: 5,
         steps: true, points: true, route: true, circle: true,
-        follow: true, loop: false, lo: 0, hi: 1000, speed: 1, at: ''
+        follow: true, trails: false, loop: false, lo: 0, hi: 1000, speed: 1, at: ''
     };
 
     const params = new URLSearchParams(location.hash.slice(1));
-    let currentDeviceId = params.get('device') || boot.history.device_id;
-    const selectedDevice = () => currentDeviceId;
+    const initialTracker = params.get('device') || archive.device_id;
+    let trackerId = archive.device_id;
+    const histories = new Map();
+    const staleHistories = new Set();
+    const historyCacheSize = 24;
+    let inventoryVersions = new Map();
+    let historyRequest = null;
+    let backgroundHistory = null;
+    let trackerLoadState = '';
+
+    if (initialTracker && !params.has('device')) {
+        params.set('device', initialTracker);
+        history.replaceState(history.state, '', '#' + params.toString());
+    }
 
     let saved = {};
     try { saved = JSON.parse(localStorage.getItem('walk-view-v2') || '{}'); } catch (_) {}
@@ -26,7 +40,7 @@
     let access = boot.access;
     if (params.has('access')) {
         params.delete('access');
-        history.replaceState(null, '', '#' + params.toString());
+        history.replaceState(history.state, '', '#' + params.toString());
     }
 
     let state = {...defaults};
@@ -35,7 +49,7 @@
     }
     // Street mode uses the clean light Positron map unless #theme=dark is explicitly requested in the URL.
     if (params.get('theme') === 'dark') state.theme = 'dark';
-    for (const k of ['steps', 'route', 'circle', 'follow', 'smooth', 'points', 'loop']) {
+    for (const k of ['steps', 'route', 'circle', 'follow', 'smooth', 'points', 'trails', 'loop']) {
         if (source[k] !== undefined) state[k] = source[k] === true || source[k] === '1' || source[k] === 'true';
     }
     for (const [k, min, max] of [['lo', 0, 999], ['hi', 1, 1000], ['gap', 5, 60], ['speed', .5, 8], ['median', 3, 7]]) {
@@ -51,14 +65,6 @@
     for (const k of ['from', 'to']) {
         if (state[k] && !Number.isFinite(Date.parse(state[k]))) state[k] = '';
     }
-
-    // Avoid flashing default device's sightings when URL explicitly selects a second tracker.
-    let awaitingDeviceSwitch = Boolean(currentDeviceId && currentDeviceId !== archive.device_id);
-    if (awaitingDeviceSwitch) {
-        archive = {...archive, device_id: currentDeviceId, tag: 'Loading…', reports: []};
-    }
-    $('deviceName').textContent = archive.tag;
-    document.title = archive.tag + ' · Live map';
 
     let camera = null;
     if (typeof source.c === 'string') {
@@ -79,7 +85,7 @@
     let scrubTime = null;
     let lastFollowPanAt = 0;
     let lastFootprintZoom = null;
-    let historyController = null;
+    let lastFootprintKey = '';
     let mapReady = false;
     let saveTimer, toastTimer, pendingCamera = null;
     const PAGE = 15;
@@ -95,17 +101,17 @@
         clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
             const p = new URLSearchParams({v: '4'});
-            if (selectedDevice()) p.set('device', selectedDevice());
+            if (trackerId) p.set('device', trackerId);
             for (const [k, v] of Object.entries(state)) {
                 if (k === 'theme' && v === 'light') continue;
                 if (v !== '' && v !== null) p.set(k, typeof v === 'boolean' ? (v ? '1' : '0') : String(v));
             }
-            if (mapReady && !awaitingDeviceSwitch) {
+            if (mapReady && !trackerLoadState) {
                 const c = map.getCenter();
                 p.set('c', c.lng.toFixed(5) + ',' + c.lat.toFixed(5));
                 p.set('z', map.getZoom().toFixed(2));
             }
-            history.replaceState(null, '', '#' + p.toString());
+            history.replaceState(history.state, '', '#' + p.toString());
             try {
                 localStorage.setItem('walk-view-v2', JSON.stringify(Object.fromEntries(p)));
                 localStorage.setItem('walk-access', access);
@@ -153,18 +159,46 @@
 
     function identify(r) {
         let h = 2166136261;
-        for (const c of `${r.timestamp}|${r.latitude}|${r.longitude}|${r.accuracy_m}`) {
+        for (const c of `${r.device_id || ''}|${r.timestamp}|${r.latitude}|${r.longitude}|${r.accuracy_m}`) {
             h = Math.imul(h ^ c.charCodeAt(0), 16777619);
         }
         return (h >>> 0).toString(36);
     }
 
-    function normalize() {
-        archive.reports = archive.reports
-            .map(r => ({...r, id: identify(r), time: Date.parse(r.timestamp)}))
-            .sort((a, b) => a.time - b.time);
+    const inOverview = () => archive.device_id === 'all';
+
+    function reportViewed() {
+        document.dispatchEvent(new CustomEvent('gantu:viewed-tracker', {
+            detail: {deviceId: archive.device_id, receivedAt: archive.last_received_at}
+        }));
     }
-    normalize();
+
+    function historySnapshot(history) {
+        const reports = history.reports.map(report => ({
+            ...report, id: identify(report), time: Date.parse(report.timestamp)
+        })).sort((a, b) => a.time - b.time);
+        history.reports = reports;
+        return {
+            history,
+            version: JSON.stringify(reports.map(report => [report.id, report.device_name, report.temp_c])),
+        };
+    }
+
+    function keepHistory(id, snapshot) {
+        if (!id) return;
+        histories.delete(id);
+        histories.set(id, snapshot);
+        if (histories.size > historyCacheSize) {
+            const oldest = histories.keys().next().value;
+            histories.delete(oldest);
+            staleHistories.delete(oldest);
+            if (backgroundHistory?.id === oldest) backgroundHistory.controller.abort();
+        }
+    }
+
+    const initialHistory = historySnapshot(archive);
+    keepHistory(archive.device_id, initialHistory);
+    let version = initialHistory.version;
 
     mapView.addPalettes(T.palettes);
     const palette = () => state.mode === 'watercolor' ? 'watercolor' : state.theme === 'dark' ? 'streetDark' : 'streetLight';
@@ -228,14 +262,24 @@
     const initial = camera || (last ? [last.longitude, last.latitude] : [0, 20]);
     if (!camera && !last && !Number.isFinite(Number(source.z))) zoom = 1.5;
 
-    function setSidebar(open) {
-        $('sidebar').classList.toggle('open', open);
-        $('scrim').classList.toggle('open', open);
-        $('settingsButton').setAttribute('aria-expanded', String(open));
+    const smallScreen = matchMedia('(max-width: 760px)');
+    const sidebar = $('sidebar');
+    const settingsButton = $('settingsButton');
+    function syncSidebar() {
+        const open = sidebar.classList.contains('open');
+        sidebar.inert = document.body.classList.contains('immersive') || (smallScreen.matches && !open);
+        $('scrim').classList.toggle('open', smallScreen.matches && open);
+        settingsButton.setAttribute('aria-expanded', String(open));
     }
-    function closeSidebar() { setSidebar(false); }
-    $('settingsButton').onclick = () => setSidebar(!$('sidebar').classList.contains('open'));
-    $('closeSidebar').onclick = $('scrim').onclick = closeSidebar;
+    function setSidebar(open, moveFocus = false) {
+        sidebar.classList.toggle('open', open);
+        syncSidebar();
+        if (moveFocus && smallScreen.matches) (open ? $('closeSidebar') : settingsButton).focus();
+    }
+    settingsButton.onclick = () => setSidebar(!sidebar.classList.contains('open'), true);
+    $('closeSidebar').onclick = $('scrim').onclick = () => setSidebar(false, true);
+    smallScreen.addEventListener('change', () => setSidebar(false));
+    syncSidebar();
 
     let map;
     try {
@@ -272,6 +316,7 @@
         if (firstStyle) applyPadding(false);
         mapReady = true;
         lastFootprintZoom = null;
+        lastFootprintKey = '';
         $('map').dataset.ready = 'true';
         $('map').dataset.mode = mapMode;
         $('mapError').hidden = true;
@@ -279,7 +324,7 @@
         drawMap();
         if (pendingCamera === 'fit') fit();
         else if (pendingCamera === 'pan' && visible[selected]) pan(visible[selected]);
-        else if (firstStyle && !camera && !params.has('c') && !awaitingDeviceSwitch) fit(false);
+        else if (firstStyle && !camera && !params.has('c') && initialTracker === trackerId) fit(false);
         pendingCamera = null;
         firstStyle = false;
         camera = [map.getCenter().lng, map.getCenter().lat];
@@ -343,7 +388,7 @@
         if (!mapReady || !visible.length || !state.steps) return;
         const z = map.getZoom();
         if (lastFootprintZoom === null || Math.abs(z - lastFootprintZoom) >= 0.45) {
-            refreshFootprints();
+            refreshFootprints(true);
             if (activeRevealTime() !== null) applyPlaybackPaint(activeRevealTime());
         }
     });
@@ -385,20 +430,17 @@
         document.documentElement.style.setProperty('--map-bottom', (immersive() ? 0 : Math.max(0, padding.bottom - 6)) + 'px');
         if (!controlsOnly) map.setPadding(padding);
     }
-    function setImmersive(on) {
+    function setImmersive(on, moveFocus = false) {
         if (on === immersive()) return;
         document.body.classList.toggle('immersive', on);
+        for (const element of document.querySelectorAll('.dashboard-header, .map-top, .timeline-card')) {
+            element.inert = on;
+        }
         setSidebar(false);
         $('immersive').setAttribute('aria-pressed', String(on));
+        $('showControls').hidden = !on;
+        if (moveFocus) (on ? $('showControls') : $('immersive')).focus();
         applyPadding(true);
-        if (on) {
-            try {
-                if (!sessionStorage.getItem('gantu-map-only-hint')) {
-                    toast('Tap the map, or press Esc, to bring the controls back');
-                    sessionStorage.setItem('gantu-map-only-hint', '1');
-                }
-            } catch (_) {}
-        }
     }
     let tapTimer;
 
@@ -414,16 +456,17 @@
             select(index);
             return;
         }
-        tapTimer = setTimeout(() => setImmersive(!immersive()), 250);
+        tapTimer = setTimeout(() => setImmersive(!immersive()), 260);
     });
     map.on('dblclick', () => clearTimeout(tapTimer));
-    $('immersive').onclick = () => setImmersive(true);
+    $('immersive').onclick = () => setImmersive(true, true);
+    $('showControls').onclick = () => setImmersive(false, true);
 
     document.addEventListener('keydown', e => {
         if ($('deviceDialog').open) return;
         if (e.key === 'Escape') {
-            if (immersive()) setImmersive(false);
-            else if ($('sidebar').classList.contains('open')) closeSidebar();
+            if (immersive()) setImmersive(false, true);
+            else if (sidebar.classList.contains('open')) setSidebar(false, true);
             return;
         }
         const tag = e.target?.tagName;
@@ -451,7 +494,6 @@
 
     const fc = features => ({type: 'FeatureCollection', features});
     let mapInteractionsInstalled = false;
-    // Temperature from the tag's Find My status byte or Hubble packet, decoded by the server.
     function tempText(r) { return r && r.temp_c != null ? r.temp_c.toFixed(1) + ' °C' : ''; }
 
     let hoverTip = null;
@@ -464,7 +506,8 @@
         box.className = 'tip-body';
         const heading = document.createElement('strong');
         const temp = r ? tempText(r) : '';
-        heading.textContent = temp ? `${temp} · ${clock(r ? r.timestamp : stepTime)}` : clock(r ? r.timestamp : stepTime);
+        const prefix = inOverview() && r?.device_name ? r.device_name + ' · ' : '';
+        heading.textContent = prefix + (temp ? `${temp} · ${clock(r ? r.timestamp : stepTime)}` : clock(r ? r.timestamp : stepTime));
         box.append(heading);
         const m = document.createElement('span');
         const dwell = Number(f.properties?.dwellMinutes) || 0;
@@ -494,6 +537,75 @@
                 hideTip();
             });
             mapInteractionsInstalled = true;
+        }
+    }
+
+    const trackerPins = new Map();
+
+    function groupSightings() {
+        if (!inOverview()) return [visible];
+        const byDevice = new Map();
+        for (const sighting of visible) {
+            if (!byDevice.has(sighting.device_id)) byDevice.set(sighting.device_id, []);
+            byDevice.get(sighting.device_id).push(sighting);
+        }
+        return [...byDevice.values()];
+    }
+
+    function markerFeature(sighting, properties) {
+        return {
+            type: 'Feature',
+            properties,
+            geometry: {type: 'Point', coordinates: [sighting.longitude, sighting.latitude]},
+        };
+    }
+
+    function trackerPinColor(sighting) {
+        const hours = Math.max(0, (Date.now() - sighting.time) / 3600000);
+        return T.color(.28 + .72 * clamp(1 - Math.log1p(hours) / Math.log1p(168), 0, 1), palette());
+    }
+
+    function showTrackerPins(latest, current) {
+        const devices = new Set(latest.map(sighting => sighting.device_id));
+        for (const [id, pin] of trackerPins) {
+            if (devices.has(id)) continue;
+            pin.marker.remove();
+            trackerPins.delete(id);
+        }
+        const stacked = new Map();
+        const sorted = [...latest].sort((a, b) => b.time - a.time);
+        for (const sighting of sorted) {
+            let pin = trackerPins.get(sighting.device_id);
+            if (!pin) {
+                const button = document.createElement('button');
+                button.className = 'tracker-map-pin';
+                button.type = 'button';
+                button.addEventListener('click', event => {
+                    event.stopPropagation();
+                    clearTimeout(tapTimer);
+                    const index = visible.findIndex(report => report.id === button.dataset.sighting);
+                    if (index >= 0) {
+                        stopPlay(false);
+                        scrubTime = null;
+                        state.follow = false;
+                        select(index, true);
+                    }
+                });
+                const marker = new maplibregl.Marker({element: button, anchor: 'bottom'})
+                    .setLngLat([sighting.longitude, sighting.latitude]).addTo(map);
+                pin = {button, marker};
+                trackerPins.set(sighting.device_id, pin);
+            }
+            pin.button.dataset.sighting = sighting.id;
+            pin.button.textContent = sighting.device_name;
+            pin.button.title = fullDate(sighting.timestamp);
+            pin.button.setAttribute('aria-label', sighting.device_name + ', last reported ' + ago(sighting.timestamp));
+            pin.button.setAttribute('aria-pressed', String(current?.device_id === sighting.device_id));
+            pin.button.style.setProperty('--pin-recency', trackerPinColor(sighting));
+            const cell = sighting.latitude.toFixed(4) + ',' + sighting.longitude.toFixed(4);
+            const position = stacked.get(cell) || 0;
+            stacked.set(cell, position + 1);
+            pin.marker.setLngLat([sighting.longitude, sighting.latitude]).setOffset([0, -9 - 25 * position]);
         }
     }
 
@@ -548,17 +660,21 @@
         return scrubTime;
     }
 
-    function computeWalker(revealTime) {
+    function computeWalker(revealTime, groups = null) {
         if (!visible.length) return null;
         const painted = mapMode === 'watercolor';
         const first = visible[0].time, last = visible.at(-1).time;
+        const current = visible[selected] || visible.at(-1);
+        const series = inOverview()
+            ? ((groups || groupSightings()).find(g => g[0]?.device_id === current?.device_id) || [current])
+            : visible;
         const head = revealTime !== null
-            ? T.walkerAtTime(visible, revealTime, {gap: state.gap, smooth: state.smooth, median: state.median, wavy: painted})
+            ? T.walkerAtTime(series, revealTime, {gap: state.gap, smooth: state.smooth, median: state.median, wavy: painted})
             : {
-                longitude: (visible[selected] || visible.at(-1)).longitude,
-                latitude: (visible[selected] || visible.at(-1)).latitude,
-                time: (visible[selected] || visible.at(-1)).time,
-                sighting: visible[selected] || visible.at(-1),
+                longitude: current.longitude,
+                latitude: current.latitude,
+                time: current.time,
+                sighting: current,
                 resting: true,
             };
         if (!head) return null;
@@ -568,7 +684,7 @@
             ? `${shortClock(head.time)}${head.resting ? '' : ' · walking'}${temp ? ' · ' + temp : ''}`
             : `${ago(head.sighting.timestamp)}${temp ? ' · ' + temp : ''}`;
         return {
-            name: archive.tag || 'Tracker',
+            name: head.sighting?.device_name || archive.tag || 'Tracker',
             subtitle,
             longitude: head.longitude,
             latitude: head.latitude,
@@ -579,15 +695,23 @@
         };
     }
 
-    function refreshFootprints() {
+    function refreshFootprints(force = false) {
         if (!mapReady || !map.getSource('walk-steps')) return;
-        if (!state.steps || !visible.length) {
+        const overview = inOverview();
+        const showHistory = !overview || state.trails;
+        if (!state.steps || !showHistory || !visible.length) {
+            lastFootprintKey = '';
             map.getSource('walk-steps').setData(fc([]));
             return;
         }
         const z = map.getZoom();
+        const key = `${archive.device_id}|${version}|${visible.length}|${visible[0]?.id}|${visible.at(-1)?.id}|${state.gap}|${state.smooth}|${state.median}|${palette()}|${mapMode}|${state.trails}|${Math.round(z * 2)}`;
+        if (!force && key === lastFootprintKey) return;
+        lastFootprintKey = key;
         lastFootprintZoom = z;
-        const steps = T.footprintFeatures(visible, {
+        const groups = groupSightings();
+        const perGroupMax = overview ? Math.max(80, Math.floor(750 / Math.max(1, groups.length))) : 750;
+        const stepOptions = {
             zoom: z,
             gap: state.gap,
             smooth: state.smooth,
@@ -596,7 +720,9 @@
             wavy: mapMode === 'watercolor',
             first: visible[0].time,
             last: visible.at(-1).time,
-        });
+            maxSteps: perGroupMax,
+        };
+        const steps = groups.flatMap(group => T.footprintFeatures(group, stepOptions));
         map.getSource('walk-steps').setData(fc(steps));
     }
 
@@ -659,119 +785,163 @@
         ]);
         if (map.getLayer('walk-route-wash')) {
             map.setPaintProperty('walk-route-wash', 'line-opacity', [
-                'case', ['<=', ['get', 't1'], rel], .14, .03
+                'case',
+                ['<=', ['get', 't1'], rel], .18,
+                0.03
             ]);
         }
         map.setPaintProperty('walk-dots', 'circle-opacity', [
             'case',
-            ['<=', ['get', 'relTime'], rel], painted ? (state.steps ? .22 : .80) : .82,
-            0.12
+            ['<=', ['get', 't'], rel], painted ? (state.steps ? .24 : .82) : (state.steps ? .75 : .95),
+            0.08
         ]);
         if (map.getLayer('walk-point-wash')) {
             map.setPaintProperty('walk-point-wash', 'circle-opacity', [
-                'case', ['<=', ['get', 'relTime'], rel], .20, .04
+                'case',
+                ['<=', ['get', 't'], rel], .22,
+                0.03
             ]);
+        }
+    }
+
+    function syncLiveHead(revealTime, groups = null) {
+        if (!mapReady || !map.getSource('walk-latest')) return;
+        const overview = inOverview();
+        const latestGroups = (groups || groupSightings()).map(group => group.at(-1)).filter(Boolean);
+        const current = visible[selected];
+        const walker = computeWalker(revealTime, groups);
+
+        if (overview && revealTime === null) {
+            map.getSource('walk-latest').setData(fc(state.points ? latestGroups.map(sighting =>
+                markerFeature(sighting, {color: trackerPinColor(sighting)})
+            ) : []));
+            const accuracy = state.circle && current
+                ? mapView.accuracy(current, T.color(ageProgress(current), palette()), mapMode === 'watercolor')
+                : [];
+            map.getSource('walk-accuracy').setData(fc(accuracy));
+            syncWalkerBanner(null);
+            showTrackerPins(latestGroups, current);
+            return;
+        }
+
+        if (!walker) {
+            map.getSource('walk-latest').setData(fc([]));
+            map.getSource('walk-accuracy').setData(fc([]));
+            syncWalkerBanner(null);
+            showTrackerPins([], null);
+            return;
+        }
+
+        map.getSource('walk-latest').setData(fc(state.points || state.steps ? [{
+            type: 'Feature',
+            properties: {color: walker.color},
+            geometry: {type: 'Point', coordinates: [walker.longitude, walker.latitude]},
+        }] : []));
+        const accTarget = revealTime !== null
+            ? {...walker.sighting, longitude: walker.longitude, latitude: walker.latitude}
+            : (current || walker.sighting);
+        const accuracy = state.circle && accTarget
+            ? mapView.accuracy(accTarget, walker.color, mapMode === 'watercolor')
+            : [];
+        map.getSource('walk-accuracy').setData(fc(accuracy));
+
+        if (overview) {
+            syncWalkerBanner(walker);
+            showTrackerPins(latestGroups, current);
+        } else {
+            showTrackerPins([], null);
+            syncWalkerBanner(walker);
         }
     }
 
     function drawMap() {
         const revealTime = activeRevealTime();
         updateLegend(revealTime);
-        $('journeyMode').textContent = state.smooth ? 'Journey · median ' + state.median : 'Explore your journey';
+        $('journeyMode').textContent = state.smooth ? `Journey · median ${state.median}` :
+            inOverview() ? 'All trackers timeline' : 'Explore your journey';
         if (!mapReady || !map.getSource('walk-points')) return;
 
-        const painted = mapMode === 'watercolor';
-        const firstTime = visible[0]?.time || 0;
-        const lastTime = visible.at(-1)?.time || 0;
-        const marks = mapView.trailMarks(visible, state.gap);
+        const first = visible[0]?.time || 0;
+        const last = visible.at(-1)?.time || 0;
+        const groups = groupSightings();
+        const latest = groups.map(group => group.at(-1)).filter(Boolean);
+        const current = visible[selected];
+        const overview = inOverview();
+        const showHistory = !overview || state.trails;
+        const plotted = showHistory ? visible : [...new Set([...latest, current].filter(Boolean))];
 
-        map.getSource('walk-points').setData(fc(visible.map(r => ({
-            type: 'Feature',
-            properties: {
-                id: r.id,
-                time: r.time,
-                relTime: r.time - firstTime,
-                color: T.color(ageProgress(r), palette()),
-                ...marks.get(r.id),
-            },
-            geometry: {type: 'Point', coordinates: [r.longitude, r.latitude]}
-        }))));
+        map.getSource('walk-points').setData(fc(plotted.map(r => {
+            const p = ageProgress(r);
+            return {
+                type: 'Feature',
+                properties: {
+                    id: r.id,
+                    time: r.time,
+                    t: r.time - first,
+                    progress: Number(p.toFixed(4)),
+                    color: T.color(p, palette()),
+                },
+                geometry: {type: 'Point', coordinates: [r.longitude, r.latitude]},
+            };
+        })));
 
-        const walker = computeWalker(revealTime);
-        map.getSource('walk-latest').setData(fc(walker ? [{
-            type: 'Feature',
-            properties: {color: walker.color},
-            geometry: {type: 'Point', coordinates: [walker.longitude, walker.latitude]}
-        }] : []));
-
-        const route = state.route ? T.routeFeatures(visible, {
+        const routeOptions = {
             gap: state.gap, smooth: state.smooth, median: state.median,
-            palette: palette(), recency: true, first: firstTime, last: lastTime,
-        }) : [];
-        map.getSource('walk-route').setData(fc(painted ? mapView.wavyRoutes(route) : route));
+            palette: palette(), first, last, recency: true,
+        };
+        const route = state.route && showHistory ? groups.flatMap(group => T.routeFeatures(group, routeOptions)) : [];
+        map.getSource('walk-route').setData(fc(mapMode === 'watercolor' ? mapView.wavyRoutes(route) : route));
 
         refreshFootprints();
+        syncLiveHead(revealTime, groups);
 
-        const r = visible[selected];
-        const accTarget = revealTime !== null && walker && r
-            ? {...r, longitude: walker.longitude, latitude: walker.latitude} : r;
-        const accColor = r ? T.color(Math.max(0.28, ageProgress(r)), palette()) : T.color(1, palette());
-        const acc = accTarget && state.circle ? mapView.accuracy(accTarget, accColor, painted) : [];
-        map.getSource('walk-accuracy').setData(fc(acc));
-
-        const selectedPoint = ['==', ['get', 'id'], r?.id || ''];
-        map.setLayoutProperty('walk-footprints', 'visibility', state.steps ? 'visible' : 'none');
-        map.setPaintProperty('walk-footprints', 'icon-halo-color',
-            painted ? '#fbf5e9' : (state.theme === 'dark' ? '#1b232c' : '#ffffff'));
-
+        const selectedPoint = ['==', ['get', 'id'], current?.id || ''];
+        if (map.getLayer('walk-footprints')) {
+            map.setLayoutProperty('walk-footprints', 'visibility', state.steps && showHistory ? 'visible' : 'none');
+        }
         if (map.getLayer('walk-point-wash')) {
-            map.setLayoutProperty('walk-point-wash', 'visibility', state.points ? 'visible' : 'none');
+            map.setLayoutProperty('walk-point-wash', 'visibility', state.points && !state.steps ? 'visible' : 'none');
         }
         if (map.getLayer('walk-waypoint')) {
-            map.setLayoutProperty('walk-waypoint', 'visibility', (state.points || state.steps) && !player ? 'visible' : 'none');
+            map.setLayoutProperty('walk-waypoint', 'visibility', state.points || state.steps ? 'visible' : 'none');
             map.setFilter('walk-waypoint', selectedPoint);
         }
 
+        const painted = mapMode === 'watercolor';
         map.setLayoutProperty('walk-dots', 'visibility', state.points ? 'visible' : 'none');
-        map.setPaintProperty('walk-dots', 'circle-stroke-opacity', painted ? (state.steps ? .26 : .85) : 1);
         map.setPaintProperty('walk-dots', 'circle-radius', [
-            'case', selectedPoint, 6.5, state.steps ? 2.8 : 4.2
+            'case', selectedPoint, 6.5,
+            state.steps ? 2.75 : 4.2
         ]);
+        map.setPaintProperty('walk-dots', 'circle-stroke-opacity', painted ? (state.steps ? .22 : .75) : .92);
         map.setPaintProperty('walk-dots', 'circle-stroke-color', [
             'case', selectedPoint,
             state.mode === 'street' && state.theme === 'dark' ? '#ddf0fc' : '#28334c',
-            painted ? '#fbf4e7' : '#ffffff'
+            state.mode === 'watercolor' ? '#fbf4e7' : '#ffffff'
         ]);
-        map.setPaintProperty('walk-dots', 'circle-stroke-width', ['case', selectedPoint, 2, 1]);
+        map.setPaintProperty('walk-dots', 'circle-stroke-width', ['case', selectedPoint, 2.1, state.steps ? 0.9 : 1.2]);
 
         applyPlaybackPaint(revealTime);
-        syncWalkerBanner(walker);
+
         $('map').dataset.smoothing = String(state.smooth);
-        $('map').dataset.palette = palette();
         $('map').dataset.footsteps = String(state.steps);
+        $('map').dataset.palette = palette();
     }
 
     function fit(animate = true) {
         if (!visible.length) return;
-        if (!mapReady) { pendingCamera = 'fit'; return; }
-        // Sync base chrome padding first; MapLibre adds fitBounds padding on top of transform.padding.
+        if (!mapReady) {
+            pendingCamera = 'fit';
+            return;
+        }
         applyPadding(false);
-        const base = chromePadding();
-        const container = $('map');
-        const availW = Math.max(40, (container.clientWidth || innerWidth) - base.left - base.right);
-        const availH = Math.max(40, (container.clientHeight || innerHeight) - base.top - base.bottom);
-        const margin = {
-            top: Math.min(48, Math.floor(availH * 0.22)),
-            bottom: Math.min(24, Math.floor(availH * 0.14)),
-            left: Math.min(34, Math.floor(availW * 0.16)),
-            right: Math.min(34, Math.floor(availW * 0.16)),
-        };
         const b = new maplibregl.LngLatBounds();
-        visible.forEach(r => b.extend([r.longitude, r.latitude]));
+        const points = inOverview() && !state.trails ? groupSightings().map(group => group.at(-1)).filter(Boolean) : visible;
+        points.forEach(r => b.extend([r.longitude, r.latitude]));
         map.fitBounds(b, {
-            padding: margin,
-            maxZoom: mapMode === 'watercolor' ? 16.4 : 17,
-            duration: animate ? 600 : 0,
+            padding: 28,
+            maxZoom: 17,
+            duration: animate ? 550 : 0,
         });
     }
 
@@ -816,6 +986,13 @@
     }
 
     function syncControls() {
+        const overview = inOverview();
+        $('overviewTrailsSetting').hidden = !overview;
+        $('fit').querySelector('span').textContent = overview ? 'Fit trackers' : 'Fit route';
+        $('fit').title = overview ? 'Fit visible trackers' : 'Fit visible sightings';
+        $('fit').setAttribute('aria-label', $('fit').title);
+        $('overviewTrails').checked = state.trails;
+
         for (const k of ['accuracy', 'gap', 'speed', 'median']) $(k).value = String(state[k]);
         for (const [id, key] of [
             ['footsteps', 'steps'], ['route', 'route'], ['uncertainty', 'circle'],
@@ -860,6 +1037,28 @@
         return cachedSchedule;
     }
 
+    function updateEmptyState() {
+        const hasDevice = inOverview() ? archive.device_count > 0 : Boolean(archive.device_id);
+        const hasSightings = Boolean(archive.reports.length);
+        $('empty').hidden = Boolean(trackerLoadState || visible.length);
+        $('emptyTitle').textContent = hasSightings
+            ? 'No sightings in this window'
+            : hasDevice ? 'No sightings yet' : 'Add a device to get started';
+        $('emptyDescription').textContent = hasSightings
+            ? 'Expand the time window or adjust the accuracy filter.'
+            : hasDevice ? 'Sightings appear here after the network reports this tag.' : 'Add an OpenHaystack tag or connect Hubble.';
+        $('emptyAll').hidden = !hasSightings || (state.window === 'all' && state.lo === 0 && state.hi === 1000 && state.accuracy === 'all');
+        $('emptySetup').hidden = hasDevice;
+        $('fit').disabled = !visible.length;
+        $('latest').disabled = !hasSightings;
+        $('ageLegend').hidden = !visible.length;
+    }
+    $('emptySetup').onclick = () => document.dispatchEvent(new Event('gantu:add-device'));
+
+    function trackerLoadMessage() {
+        return trackerLoadState === 'loading' ? 'Loading sightings…' : 'Sightings unavailable';
+    }
+
     function render({refit = false, newData = false, keepPage = false} = {}) {
         const b = bounds();
         const max = state.accuracy === 'all' ? Infinity : Number(state.accuracy);
@@ -876,19 +1075,11 @@
         const maxPage = Math.max(0, Math.ceil(visible.length / PAGE) - 1);
         page = keepPage ? clamp(page, 0, maxPage) : 0;
 
-        $('count').textContent = awaitingDeviceSwitch ? '—' : visible.length;
-        $('total').textContent = awaitingDeviceSwitch ? '—' : archive.reports.length;
-        $('historyCount').textContent = awaitingDeviceSwitch ? '' : visible.length + (visible.length === 1 ? ' reading' : ' readings');
+        $('count').textContent = trackerLoadState ? '—' : visible.length;
+        $('total').textContent = trackerLoadState ? '—' : archive.reports.length;
+        $('historyCount').textContent = trackerLoadState ? '' : visible.length + (visible.length === 1 ? ' reading' : ' readings');
 
-        const hasSightings = Boolean(archive.reports.length);
-        $('empty').hidden = Boolean(awaitingDeviceSwitch || visible.length);
-        $('emptyTitle').textContent = hasSightings ? 'No sightings in this window' : 'No sightings yet';
-        $('emptyDescription').textContent = hasSightings
-            ? 'Try All history or widen the time range.'
-            : 'Sightings appear here after the network reports this tag.';
-        $('emptyAll').hidden = !hasSightings || (state.window === 'all' && state.lo === 0 && state.hi === 1000 && state.accuracy === 'all');
-        $('fit').disabled = !visible.length;
-        $('latest').disabled = !hasSightings;
+        updateEmptyState();
 
         const tl = $('timeline');
         tl.min = 0;
@@ -905,7 +1096,10 @@
         if (mapReady && !immersive()) applyPadding(false);
         drawMap();
         if (refit) fit();
-        else if (newData && state.follow && !player && visible[selected]) pan(visible[selected]);
+        else if (newData && state.follow && !player && visible[selected]) {
+            if (inOverview()) fit();
+            else pan(visible[selected]);
+        }
         save();
     }
 
@@ -922,6 +1116,11 @@
 
     function selectionDetails(liveSnap = null) {
         const r = visible[selected];
+        const device = r?.device_name || '';
+        $('observationDevice').textContent = device;
+        $('observationDevice').hidden = !device;
+        $('openObservationTracker').hidden = !device;
+
         const tl = $('timeline');
         if (!liveSnap && document.activeElement !== tl) {
             tl.value = visible.length <= 1 ? (visible.length ? 1 : 0) : Math.max(0, selected);
@@ -952,47 +1151,56 @@
             playNote.hidden = true;
         }
 
-        $('observationLabel').textContent = !r ? 'Observation'
+        $('observationLabel').textContent = !r ? 'Sighting'
             : player ? 'Replaying journey'
-            : selected === visible.length - 1 ? 'Latest in this view' : 'Selected observation';
+            : selected === visible.length - 1 ? 'Latest in this view' : 'Selected sighting';
 
         const displayTime = liveSnap ? liveSnap.worldTime : r?.timestamp;
-        $('selectedTime').textContent = r ? clock(displayTime) : (awaitingDeviceSwitch ? 'Loading…' : 'No sightings');
+        $('selectedTime').textContent = r ? clock(displayTime) : (trackerLoadState ? 'Loading…' : 'No sightings');
         $('selectedMeta').textContent = r
             ? `${new Date(displayTime).toLocaleDateString()} · ${ago(displayTime)} · ±${r.accuracy_m} m${r.temp_c != null ? ' · ' + tempText(r) : ''}`
-            : (awaitingDeviceSwitch ? 'Fetching tracker history…' : 'Widen the time window to see saved readings');
+            : (trackerLoadState ? trackerLoadMessage() : 'Widen the time window to see saved sightings');
         $('coordinates').textContent = r ? `${r.latitude.toFixed(6)}, ${r.longitude.toFixed(6)}` : '';
 
         const latest = archive.reports.at(-1);
         $('deviceAge').textContent = latest ? 'Last seen ' + ago(latest.timestamp) : 'No sightings yet';
         $('checked').textContent = archive.checked_at ? 'Fetched ' + clock(archive.checked_at) : 'Waiting for first fetch';
+        if (trackerLoadState) {
+            $('checked').textContent = trackerLoadMessage();
+            $('deviceAge').textContent = $('checked').textContent;
+        }
         const b = bounds();
         $('rangeLabel').textContent = formatRangeLabel(b);
         syncPlayheadUI(liveSnap ? liveSnap.worldTime : (scrubTime ?? r?.time ?? null));
     }
+
+    $('overviewTrails').onchange = () => {
+        state.trails = $('overviewTrails').checked;
+        drawMap();
+        fit();
+        save();
+    };
+    $('openObservationTracker').onclick = () => {
+        const id = visible[selected]?.device_id;
+        if (id) document.dispatchEvent(new CustomEvent('gantu:open-tracker', {detail: id}));
+    };
 
     function pan(r, duration = 350) {
         if (mapReady) map.easeTo({center: [r.longitude, r.latitude], duration});
         else pendingCamera = 'pan';
     }
 
-    function softFollowWalker(lng, lat, force = false) {
+    function keepWalkerInFrame(lng, lat) {
         if (!mapReady || !state.follow) return;
         const now = performance.now();
-        if (!force && now - lastFollowPanAt < 340) return;
+        if (now - lastFollowPanAt < 380) return;
         const pt = map.project([lng, lat]);
         const pad = chromePadding();
-        const w = $('map').clientWidth || innerWidth;
-        const h = $('map').clientHeight || innerHeight;
-        const safeW = Math.max(80, w - pad.left - pad.right);
-        const safeH = Math.max(80, h - pad.top - pad.bottom);
-        const marginX = safeW * 0.24;
-        const marginY = safeH * 0.24;
-        const outside = pt.x < pad.left + marginX || pt.x > w - pad.right - marginX ||
-            pt.y < pad.top + marginY || pt.y > h - pad.bottom - marginY;
-        if (force || outside) {
+        const w = map.getCanvas().clientWidth, h = map.getCanvas().clientHeight;
+        const mx = 44, my = 44;
+        if (pt.x < pad.left + mx || pt.x > w - pad.right - mx || pt.y < pad.top + my || pt.y > h - pad.bottom - my) {
             lastFollowPanAt = now;
-            map.easeTo({center: [lng, lat], duration: force ? 500 : 400, easing: t => 1 - Math.pow(1 - t, 2.4)});
+            map.easeTo({center: [lng, lat], duration: 420});
         }
     }
 
@@ -1010,165 +1218,162 @@
     }
 
     function stepSighting(delta) {
-        stopPlay(false);
         if (!visible.length) return;
-        state.follow = false;
+        stopPlay(false);
         const nextIdx = clamp(selected + delta, 0, visible.length - 1);
-        scrubTime = nextIdx < visible.length - 1 ? visible[nextIdx].time : null;
+        scrubTime = nextIdx >= visible.length - 1 ? null : visible[nextIdx].time;
+        state.follow = false;
         select(nextIdx, true);
     }
 
-    let histogramSig = '';
-    function drawHistogram(b, forceColors = false) {
-        const host = $('histogram');
-        const sig = `${archive.device_id}|${archive.reports.length}|${b.start}|${b.end}|${palette()}`;
-        if (forceColors || sig !== histogramSig || host.children.length !== 40) {
-            histogramSig = sig;
-            const bins = Array(40).fill(0);
-            for (const r of archive.reports) {
-                if (r.time < b.start || r.time > b.end) continue;
-                bins[clamp(Math.floor((r.time - b.start) / (b.end - b.start) * 40), 0, 39)]++;
-            }
-            const max = Math.max(1, ...bins);
-            host.replaceChildren(...bins.map((n, i) => {
-                const d = document.createElement('div');
-                d.style.height = Math.max(2, n / max * 25) + 'px';
-                d.style.background = uiColor((i + .5) / 40);
-                d.style.boxShadow = '0 0 0 1px #ffffff10';
-                d.title = n + (n === 1 ? ' saved sighting' : ' saved sightings');
-                return d;
-            }));
+    let lastHistogramKey = '';
+    function drawHistogram(b, force = false) {
+        const key = `${archive.device_id}|${version}|${b.start}|${b.end}|${state.lo}|${state.hi}|${palette()}`;
+        if (!force && key === lastHistogramKey) {
+            syncPlayheadUI(activeRevealTime());
+            return;
         }
-        const kids = host.children;
-        for (let i = 0; i < kids.length; i++) {
-            const pos = (i + .5) / 40;
-            const inWin = pos >= state.lo / 1000 && pos <= state.hi / 1000;
-            kids[i].style.opacity = inWin ? '1' : '.18';
-            kids[i].className = inWin ? 'in-window' : '';
+        lastHistogramKey = key;
+        const bins = Array(40).fill(0);
+        for (const r of archive.reports) {
+            if (r.time < b.start || r.time > b.end) continue;
+            bins[clamp(Math.floor((r.time - b.start) / (b.end - b.start) * 40), 0, 39)]++;
         }
-        syncPlayheadUI();
+        const max = Math.max(1, ...bins);
+        const container = $('histogram');
+        container.replaceChildren(...bins.map((n, i) => {
+            const d = document.createElement('div');
+            const tMid = b.start + (b.end - b.start) * ((i + 0.5) / 40);
+            const p = T.visualProgress(tMid, b.start, b.end);
+            const inWin = (i + 0.5) / 40 >= state.lo / 1000 && (i + 0.5) / 40 <= state.hi / 1000;
+            d.style.height = Math.max(2, n / max * 25) + 'px';
+            d.style.background = uiColor(p);
+            d.style.opacity = inWin ? (n ? '0.95' : '0.32') : '0.16';
+            d.title = `${n} saved ${n === 1 ? 'sighting' : 'sightings'} · ${new Date(tMid).toLocaleString([], {
+                month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
+            })}`;
+            if (inWin) d.className = 'in-window';
+            return d;
+        }));
+        syncPlayheadUI(activeRevealTime());
     }
 
     function renderHistory() {
-        const len = visible.length;
+        const all = [...visible].reverse();
         const start = page * PAGE;
-        const end = Math.min(len, start + PAGE);
-        const rows = [];
-        for (let pos = start; pos < end; pos++) {
-            const idx = len - 1 - pos;
-            const r = visible[idx];
+        $('historyList').replaceChildren(...all.slice(start, start + PAGE).map(r => {
             const b = document.createElement('button');
             b.type = 'button';
             b.className = 'history-row' + (r.id === state.at ? ' active' : '');
             b.style.setProperty('--age-color', uiColor(ageProgress(r)));
-            const a = document.createElement('span');
-            const c = document.createElement('span');
+            const a = document.createElement('span'), c = document.createElement('span');
             a.textContent = new Date(r.timestamp).toLocaleString([], {
                 month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit'
             });
             c.textContent = (r.temp_c != null ? tempText(r) + ' · ' : '') + '± ' + r.accuracy_m + ' m';
+            if (r.device_name) {
+                const device = document.createElement('strong');
+                device.textContent = r.device_name;
+                a.prepend(device);
+            }
             b.append(a, c);
             b.onclick = () => {
                 stopPlay(false);
                 scrubTime = null;
                 state.follow = false;
-                select(idx, true);
-                if (innerWidth <= 760) closeSidebar();
+                select(visible.findIndex(x => x.id === r.id), true);
+                if (smallScreen.matches) setSidebar(false, true);
             };
-            rows.push(b);
-        }
-        $('historyList').replaceChildren(...rows);
-        $('older').disabled = start + PAGE >= len;
+            return b;
+        }));
+        $('older').disabled = start + PAGE >= all.length;
         $('newer').disabled = page === 0;
-        $('pageLabel').textContent = len ? `${start + 1}–${end} / ${len}` : 'No readings';
+        $('pageLabel').textContent = all.length
+            ? `${start + 1}–${Math.min(start + PAGE, all.length)} / ${all.length}`
+            : 'No readings';
     }
 
     $('older').onclick = () => {
         const maxPage = Math.max(0, Math.ceil(visible.length / PAGE) - 1);
-        if (page < maxPage) { page++; renderHistory(); }
+        if (page < maxPage) {
+            page++;
+            renderHistory();
+        }
     };
     $('newer').onclick = () => {
-        if (page > 0) { page--; renderHistory(); }
+        if (page > 0) {
+            page--;
+            renderHistory();
+        }
     };
 
     function setPlayButton(playing) {
-        $('play').textContent = playing ? 'Ⅱ' : '▶';
-        $('play').setAttribute('aria-label', playing ? 'Pause history' : 'Play history');
-        $('play').title = (playing ? 'Pause history' : 'Play history') + ' (Space)';
+        const button = $('play');
+        const label = playing ? 'Pause history' : 'Play history';
+        button.setAttribute('aria-label', label);
+        button.title = label + ' (Space)';
+        const use = button.querySelector('use');
+        if (use) use.setAttribute('href', '/assets/icons.svg#' + (playing ? 'pause' : 'play'));
+        else button.textContent = playing ? '❚❚' : '▶';
     }
 
-    function applyLivePlaybackFrame(snap, forceCamera = false) {
-        const prevSelected = selected;
-        selected = clamp(snap.nearestIndex, 0, visible.length - 1);
-        if (visible[selected]) state.at = visible[selected].id;
-        if (document.activeElement !== $('timeline')) {
-            $('timeline').value = snap.floatIndex.toFixed(3);
+    function stopPlay(resetReveal = false) {
+        if (player) {
+            cancelAnimationFrame(player);
+            player = null;
         }
-
-        updateLegend(snap.worldTime);
-        selectionDetails(snap);
-        if (selected !== prevSelected) {
-            page = Math.floor((visible.length - 1 - selected) / PAGE);
-            renderHistory();
-        }
-
-        if (mapReady && map.getSource('walk-points')) {
-            const painted = mapMode === 'watercolor';
-            const walker = computeWalker(snap.worldTime);
-            if (walker) {
-                map.getSource('walk-latest').setData(fc([{
-                    type: 'Feature',
-                    properties: {color: walker.color},
-                    geometry: {type: 'Point', coordinates: [walker.longitude, walker.latitude]}
-                }]));
-                if (state.circle && visible[selected]) {
-                    const accTarget = {...visible[selected], longitude: walker.longitude, latitude: walker.latitude};
-                    const accColor = T.color(Math.max(0.28, ageProgress(visible[selected])), palette());
-                    map.getSource('walk-accuracy').setData(fc(mapView.accuracy(accTarget, accColor, painted)));
-                }
-            }
-            if (selected !== prevSelected) {
-                const selectedPoint = ['==', ['get', 'id'], visible[selected]?.id || ''];
-                map.setPaintProperty('walk-dots', 'circle-radius', [
-                    'case', selectedPoint, 6.5, state.steps ? 2.8 : 4.2
-                ]);
-                map.setPaintProperty('walk-dots', 'circle-stroke-color', [
-                    'case', selectedPoint,
-                    state.mode === 'street' && state.theme === 'dark' ? '#ddf0fc' : '#28334c',
-                    painted ? '#fbf4e7' : '#ffffff'
-                ]);
-                map.setPaintProperty('walk-dots', 'circle-stroke-width', ['case', selectedPoint, 2, 1]);
-            }
-            if (map.getLayer('walk-waypoint')) {
-                map.setLayoutProperty('walk-waypoint', 'visibility', 'none');
-            }
-            applyPlaybackPaint(snap.worldTime);
-            syncWalkerBanner(walker);
-            if (state.follow && walker) {
-                softFollowWalker(walker.longitude, walker.latitude, forceCamera);
-            }
-        }
-    }
-
-    function stopPlay(restoreFull = false) {
-        if (player) cancelAnimationFrame(player);
-        player = null;
         lastFrameAt = 0;
-        if (restoreFull || selected >= visible.length - 1) scrubTime = null;
+        if (resetReveal) scrubTime = null;
         setPlayButton(false);
         selectionDetails();
-        if (mapReady && map.getSource('walk-points')) drawMap();
+        drawMap();
+        renderHistory();
         save();
     }
 
-    function tickPlay(now) {
-        if (!player) return;
-        if (visible.length < 2 || !playSchedule || playSchedule.totalMs <= 0) {
+    function applyLivePlaybackFrame(snap, forceCamera = false) {
+        const idx = clamp(Math.floor(snap.floatIndex + 0.0001), 0, visible.length - 1);
+        const changedIdx = idx !== selected;
+        if (changedIdx) {
+            selected = idx;
+            if (visible[selected]) state.at = visible[selected].id;
+            const targetPage = Math.floor((visible.length - 1 - selected) / PAGE);
+            if (targetPage !== page) page = targetPage;
+            renderHistory();
+            if (mapReady && map.getLayer('walk-waypoint')) {
+                const selectedPoint = ['==', ['get', 'id'], visible[selected]?.id || ''];
+                map.setFilter('walk-waypoint', selectedPoint);
+                map.setPaintProperty('walk-dots', 'circle-radius', ['case', selectedPoint, 6.5, state.steps ? 2.75 : 4.2]);
+                map.setPaintProperty('walk-dots', 'circle-stroke-color', [
+                    'case', selectedPoint,
+                    state.mode === 'street' && state.theme === 'dark' ? '#ddf0fc' : '#28334c',
+                    state.mode === 'watercolor' ? '#fbf4e7' : '#ffffff'
+                ]);
+            }
+        }
+        $('timeline').value = snap.floatIndex.toFixed(3);
+        selectionDetails(snap);
+        updateLegend(snap.worldTime);
+        applyPlaybackPaint(snap.worldTime);
+        syncLiveHead(snap.worldTime);
+        const walker = computeWalker(snap.worldTime);
+        if (walker) {
+            if (forceCamera && state.follow && mapReady) {
+                lastFollowPanAt = performance.now();
+                map.easeTo({center: [walker.longitude, walker.latitude], duration: 360});
+            } else {
+                keepWalkerInFrame(walker.longitude, walker.latitude);
+            }
+        }
+    }
+
+    function tickPlay(ts) {
+        if (!player || !playSchedule || visible.length < 2) {
             stopPlay(true);
             return;
         }
-        const dt = lastFrameAt ? Math.min(64, Math.max(0, now - lastFrameAt)) : 16;
-        lastFrameAt = now;
+        const dt = lastFrameAt ? Math.min(80, ts - lastFrameAt) : 16;
+        lastFrameAt = ts;
         playCursor += dt * state.speed;
 
         if (playCursor >= playSchedule.totalMs) {
@@ -1278,7 +1483,7 @@
     });
 
     $('timeRange').addEventListener('pointerdown', e => {
-        if (e.target.tagName === 'INPUT') return;
+        if (trackerLoadState || e.target.tagName === 'INPUT') return;
         const box = $('timeRange').getBoundingClientRect();
         const v = clamp(Math.round((e.clientX - box.left) / box.width * 1000), 0, 1000);
         if (Math.abs(v - state.lo) <= Math.abs(v - state.hi)) {
@@ -1309,7 +1514,7 @@
     for (const id of ['accuracy', 'gap']) {
         $(id).onchange = () => {
             state[id] = id === 'gap' ? Number($(id).value) : $(id).value;
-            render();
+            render({keepPage: true});
         };
     }
     $('route').onchange = () => { state.route = $('route').checked; drawMap(); save(); };
@@ -1319,69 +1524,63 @@
         if (player) {
             cancelAnimationFrame(player);
             player = null;
+            lastFrameAt = 0;
             setPlayButton(false);
         }
         if (!visible.length) return;
         state.follow = false;
         syncFollow();
-        const rawVal = clamp(Number(e.target.value), 0, Math.max(0, visible.length - 1));
-        if (visible.length >= 2) {
-            const sched = currentSchedule();
-            const cursor = T.scheduleCursorForIndex(sched, rawVal);
-            const snap = T.playbackAtCursor(sched, cursor);
-            scrubTime = rawVal >= visible.length - 1.001 ? null : snap.worldTime;
-            applyLivePlaybackFrame({...snap, isGap: false});
-            const walker = computeWalker(scrubTime);
-            if (walker && mapReady) {
-                map.easeTo({center: [walker.longitude, walker.latitude], duration: 120});
-            }
-            save();
-        } else {
-            scrubTime = null;
-            select(0, true);
-        }
+        const fIdx = clamp(Number(e.target.value), 0, Math.max(0, visible.length - 1));
+        const lo = Math.floor(fIdx), hi = Math.min(visible.length - 1, lo + 1), frac = fIdx - lo;
+        const t = visible.length > 1
+            ? visible[lo].time + (visible[hi].time - visible[lo].time) * frac
+            : visible[0].time;
+        scrubTime = fIdx >= visible.length - 1 - 0.005 ? null : t;
+        selected = Math.round(fIdx);
+        if (visible[selected]) state.at = visible[selected].id;
+        page = Math.floor((visible.length - 1 - selected) / PAGE);
+        selectionDetails({worldTime: t, floatIndex: fIdx, isGap: false, gapMs: 0});
+        updateLegend(scrubTime ?? t);
+        applyPlaybackPaint(scrubTime);
+        syncLiveHead(scrubTime);
+        renderHistory();
+        const walker = computeWalker(scrubTime);
+        if (walker && mapReady) map.easeTo({center: [walker.longitude, walker.latitude], duration: 120});
+        save();
     };
 
     $('previous').onclick = () => stepSighting(-1);
     $('next').onclick = () => stepSighting(1);
-    $('play').onclick = () => (player ? stopPlay(false) : startPlay());
-    $('loopPlay').onclick = () => {
-        state.loop = !state.loop;
-        syncLoop();
-        save();
-    };
-    $('speed').onchange = () => {
-        state.speed = Number($('speed').value);
-        if (player) selectionDetails();
-        save();
-    };
+    $('play').onclick = () => player ? stopPlay(false) : startPlay();
+    $('loopPlay').onclick = () => { state.loop = !state.loop; syncLoop(); save(); };
+    $('speed').onchange = () => { state.speed = Number($('speed').value); if (player) selectionDetails(); save(); };
     $('fit').onclick = () => fit();
+
     $('latest').onclick = () => {
         stopPlay(true);
-        scrubTime = null;
         state.follow = true;
-        const latestOverall = archive.reports.at(-1);
-        const latestHidden = latestOverall && (!visible.length || visible.at(-1).id !== latestOverall.id);
-        if (latestHidden) {
+        const latestGlobal = archive.reports.at(-1);
+        const latestInVisible = latestGlobal && visible.some(r => r.id === latestGlobal.id);
+        if (!latestInVisible && archive.reports.length) {
+            state.window = 'all';
+            state.lo = 0;
             state.hi = 1000;
-            if (state.window !== 'all') state.window = 'all';
-            if (state.accuracy !== 'all' && latestOverall.accuracy_m > Number(state.accuracy)) state.accuracy = 'all';
+            state.from = state.to = '';
+            if (latestGlobal && state.accuracy !== 'all' && latestGlobal.accuracy_m > Number(state.accuracy)) {
+                state.accuracy = 'all';
+            }
             render({newData: true});
         }
         if (visible.length) select(visible.length - 1, true);
     };
+
     $('follow').onclick = () => {
+        if (player) stopPlay(false);
         state.follow = !state.follow;
         syncFollow();
-        if (state.follow) {
-            if (player && playSchedule) {
-                const snap = T.playbackAtCursor(playSchedule, playCursor);
-                const walker = computeWalker(snap.worldTime);
-                if (walker) softFollowWalker(walker.longitude, walker.latitude, true);
-            } else if (visible.length) {
-                scrubTime = null;
-                select(visible.length - 1, true);
-            }
+        if (state.follow && visible.length) {
+            scrubTime = null;
+            select(visible.length - 1, true);
         }
         save();
     };
@@ -1396,12 +1595,17 @@
     }
     $('share').onclick = () => {
         save();
-        setTimeout(() => copy(
-            location.href,
-            'Link to this view copied. It holds no access code: whoever opens it signs in first.'
-        ), 180);
+        setTimeout(() => copy(location.href, 'Link to this view copied. It holds no access code: whoever opens it signs in first.'), 180);
     };
-    $('copyKey').onclick = () => copy(access, 'Dashboard access code copied');
+    $('copyKey').onclick = async () => {
+        try {
+            await navigator.clipboard.writeText(access);
+            if ($('accessMessage')) $('accessMessage').textContent = 'Dashboard access code copied.';
+            toast('Dashboard access code copied');
+        } catch (_) {
+            prompt('Copy this private value:', access);
+        }
+    };
 
     function download(name, text, type) {
         const u = URL.createObjectURL(new Blob([text], {type}));
@@ -1411,113 +1615,251 @@
         a.click();
         setTimeout(() => URL.revokeObjectURL(u), 1000);
     }
-    function csvCell(val) {
-        const text = String(val ?? '');
+
+    function csvCell(value, field) {
+        let text = String(value ?? '');
+        if (field === 'device_name' && /^[=+@-]/.test(text.trimStart())) text = "'" + text;
         return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
     }
-    $('csv').onclick = () => download(
-        'gantu-history.csv',
-        'timestamp,latitude,longitude,accuracy_m,temp_c\n' +
-            visible.map(r => [r.timestamp, r.latitude, r.longitude, r.accuracy_m, r.temp_c ?? ''].map(csvCell).join(',')).join('\n'),
-        'text/csv'
-    );
-    $('geo').onclick = () => download(
-        'gantu-history.geojson',
-        JSON.stringify(fc(visible.map(r => ({
-            type: 'Feature',
-            properties: {
-                observed_at: r.timestamp,
-                accuracy_m: r.accuracy_m,
-                ...(r.temp_c != null ? {temp_c: r.temp_c} : {}),
-            },
-            geometry: {type: 'Point', coordinates: [r.longitude, r.latitude]}
-        }))), null, 2),
-        'application/geo+json'
-    );
 
-    function historySignature() {
-        return JSON.stringify(archive.reports.map(r => [r.id, r.temp_c]));
+    $('csv').onclick = () => {
+        const fields = ['timestamp', 'latitude', 'longitude', 'accuracy_m', 'temp_c'];
+        if (inOverview()) fields.push('device_id', 'device_name', 'provider');
+        const text = [fields.join(','), ...visible.map(report => fields.map(field => csvCell(report[field], field)).join(','))].join('\n');
+        download('gantu-history.csv', text, 'text/csv');
+    };
+
+    $('geo').onclick = () => {
+        const features = visible.map(report => {
+            const properties = {observed_at: report.timestamp, accuracy_m: report.accuracy_m};
+            if (report.temp_c != null) properties.temp_c = report.temp_c;
+            if (report.device_id) Object.assign(properties, {
+                device_id: report.device_id, device_name: report.device_name, provider: report.provider
+            });
+            return markerFeature(report, properties);
+        });
+        download('gantu-history.geojson', JSON.stringify(fc(features), null, 2), 'application/geo+json');
+    };
+
+    function setStatus(label, tone, tooltip = '') {
+        const status = $('status');
+        if (status.textContent !== label) status.textContent = label;
+        status.className = 'status-pill ' + tone;
+        status.title = tooltip;
     }
-    let version = historySignature();
 
     function updateStatus() {
-        const c = archive.collector || {};
-        const latest = archive.reports.at(-1);
-        $('status').className = 'status-pill';
-        if (c.state === 'ok') {
-            $('status').textContent = archive.provider === 'hubble' ? 'Hubble connected' : 'Live · 1 min';
-            $('status').title = 'Next check: ' + (c.next_poll_at ? fullDate(c.next_poll_at) : 'pending');
-        } else if (c.state === 'polling') {
-            $('status').textContent = 'Checking…';
-        } else if (c.state === 'needs_login') {
-            $('status').textContent = 'Sign-in needed';
-            $('status').classList.add('error');
-        } else if (c.state === 'backoff') {
-            $('status').textContent = 'Retry pending';
-            $('status').classList.add('warn');
-            $('status').title = 'Retry at ' + fullDate(c.next_poll_at);
-        } else {
-            $('status').textContent = (c.state || 'Connecting').replaceAll('_', ' ');
+        const collector = archive.collector || {};
+        const hubble = archive.provider === 'hubble';
+        const next = collector.next_poll_at ? fullDate(collector.next_poll_at) : '';
+        const interval = $('status').dataset.intervalMinutes;
+        let label = 'Waiting';
+        let tone = 'neutral';
+        let tooltip = '';
+        if (collector.state === 'overview') {
+            label = archive.device_count + (archive.device_count === 1 ? ' tracker' : ' trackers');
+        } else if (collector.state === 'ok') {
+            label = hubble ? 'Hubble ready' : 'Checked';
+            tone = 'ready';
+            tooltip = [!hubble && interval ? 'Polls every ' + interval + ' min' : '', next ? 'Next check ' + next : ''].filter(Boolean).join(' · ');
+        } else if (collector.state === 'polling') {
+            label = 'Checking…';
+        } else if (collector.state === 'needs_login' || collector.state === 'needs_connection') {
+            label = hubble ? 'Reconnect Hubble' : 'Sign-in needed';
+            tone = 'error';
+        } else if (collector.state === 'backoff') {
+            label = collector.error === 'ClockUnsynchronized' ? 'Syncing clock…' : 'Retry scheduled';
+            tone = 'warn';
+            tooltip = [collector.error || '', next ? 'Retry at ' + next : ''].filter(Boolean).join(' · ');
+        } else if (collector.state === 'archived') {
+            label = 'Collection paused';
         }
-        if (latest) $('deviceAge').textContent = 'Last seen ' + ago(latest.timestamp);
-        if (!player) selectionDetails();
+        setStatus(label, tone, tooltip);
+        selectionDetails();
+        if (tone === 'error' || tone === 'warn') $('checked').textContent = label;
     }
 
-    async function refresh() {
-        if (historyController) return;
-        const controller = new AbortController();
-        historyController = controller;
-        const targetId = selectedDevice();
-        try {
-            const r = await authFetch(
-                targetId ? '/api/history?device=' + encodeURIComponent(targetId) : '/api/history',
-                {signal: controller.signal}
-            );
-            if (!r.ok) throw Error('Connection unavailable');
-            const nextArchive = await r.json();
-            if (historyController !== controller) return;
-            const switched = awaitingDeviceSwitch || archive.device_id !== nextArchive.device_id;
-            awaitingDeviceSwitch = false;
-            archive = nextArchive;
-            currentDeviceId = archive.device_id || currentDeviceId;
-            $('deviceName').textContent = archive.tag;
-            document.title = archive.tag + ' · Live map';
-            normalize();
-            const next = historySignature();
-            const changed = switched || next !== version;
-            version = next;
-            if (changed) render({newData: true, refit: switched, keepPage: !switched});
-            updateStatus();
-        } catch (e) {
-            if (historyController !== controller) return;
-            $('status').textContent = 'Disconnected';
-            $('status').className = 'status-pill error';
-        } finally {
-            if (historyController === controller) historyController = null;
+    function setTrackerLoading(nextState) {
+        trackerLoadState = nextState;
+        const pending = Boolean(nextState);
+        const loading = nextState === 'loading';
+        const retryFocused = document.activeElement === $('retryTracker');
+        const loadFocused = $('trackerLoad').contains(document.activeElement);
+        $('trackerLoad').hidden = !pending;
+        $('observationCard').hidden = pending;
+        $('status').hidden = pending;
+        $('trackerLoadName').textContent = archive.tag;
+        $('trackerLoadMessage').textContent = pending
+            ? (loading ? 'Loading sightings…' : 'Couldn’t load sightings.') : '';
+        $('trackerSpinner').hidden = !loading;
+        $('retryTracker').hidden = nextState !== 'error';
+        $('retryTracker').disabled = nextState !== 'error';
+        document.querySelector('.timeline-card').setAttribute('aria-busy', String(loading));
+        document.querySelector('.timeline-card').classList.toggle('awaiting-tracker', pending);
+        $('historyList').setAttribute('aria-busy', String(loading));
+        $('csv').disabled = $('geo').disabled = pending;
+        $('windowStart').disabled = $('windowEnd').disabled = pending;
+        if (pending) {
+            $('checked').textContent = trackerLoadMessage();
+            $('deviceAge').textContent = $('checked').textContent;
         }
+        if (!pending && loadFocused) $('observationCard').focus();
+        else if (loading && retryFocused) $('trackerLoad').focus();
     }
 
-    function activateDevice(id) {
-        if (!id || id === currentDeviceId && !awaitingDeviceSwitch) return;
-        historyController?.abort();
-        historyController = null;
+    function showTracker({id, name, reveal}) {
+        if (reveal && smallScreen.matches && sidebar.classList.contains('open')) setSidebar(false, true);
+        if (id === trackerId) return;
+
+        trackerId = id;
+        historyRequest?.abort();
+        historyRequest = null;
+        if (backgroundHistory?.id === id) backgroundHistory.controller.abort();
         stopPlay(true);
-        hideTip();
-        map.stop();
         scrubTime = null;
-        currentDeviceId = id;
-        awaitingDeviceSwitch = true;
+        lastFootprintZoom = null;
+        lastFootprintKey = '';
+        syncWalkerBanner(null);
+        showTrackerPins([], null);
+        map.stop();
+        pendingCamera = null;
+        hideTip();
         state.at = '';
         state.lo = 0;
         state.hi = 1000;
-        archive = {device_id: id, tag: 'Loading…', reports: []};
-        $('deviceName').textContent = archive.tag;
-        if (innerWidth <= 760) closeSidebar();
-        render();
+
+        const cached = histories.get(id);
+        if (cached) {
+            keepHistory(id, cached);
+            applyHistory(cached, true);
+        } else {
+            archive = {device_id: id, tag: name || (id === 'all' ? 'All trackers' : 'Tracker'), reports: []};
+            $('deviceName').textContent = archive.tag;
+            document.title = archive.tag + ' · Live map';
+            setTrackerLoading('loading');
+            render();
+            showPackets();
+        }
         refresh();
     }
 
-    document.addEventListener('gantu:switch-device', e => activateDevice(e.detail?.id));
+    async function readHistory(id, controller) {
+        const timeout = setTimeout(() => controller.abort(), 30000);
+        try {
+            const query = new URLSearchParams({packets: '1'});
+            if (id) query.set('device', id);
+            const response = await authFetch('/api/history?' + query, {signal: controller.signal});
+            if (!response.ok) throw Error('Connection unavailable');
+            return await response.json();
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
+
+    function showPackets() {
+        document.dispatchEvent(new CustomEvent('gantu:tracker-packets', {detail: archive.packets || []}));
+    }
+
+    function applyHistory(snapshot, refit = false) {
+        const changedView = refit || Boolean(trackerLoadState) || archive.device_id !== snapshot.history.device_id;
+        archive = snapshot.history;
+        version = snapshot.version;
+        $('deviceName').textContent = archive.tag;
+        document.title = archive.tag + ' · Live map';
+        if (trackerLoadState) setTrackerLoading('');
+        if (changedView || snapshot.version !== lastHistogramKey.split('|')[1]) {
+            render({newData: true, refit: changedView, keepPage: !changedView && !state.follow});
+        }
+        showPackets();
+        updateStatus();
+        reportViewed();
+    }
+
+    async function refresh() {
+        if (historyRequest) return;
+        const id = trackerId;
+        const inventoryVersion = inventoryVersions.get(id);
+        const controller = new AbortController();
+        historyRequest = controller;
+        try {
+            const data = await readHistory(id, controller);
+            if (historyRequest !== controller) return;
+            const snapshot = historySnapshot(data);
+            const prevVersion = version;
+            keepHistory(data.device_id, snapshot);
+            if (inventoryVersions.get(id) === inventoryVersion) staleHistories.delete(id);
+            const changedView = Boolean(trackerLoadState) || archive.device_id !== snapshot.history.device_id;
+            archive = snapshot.history;
+            version = snapshot.version;
+            $('deviceName').textContent = archive.tag;
+            document.title = archive.tag + ' · Live map';
+            if (trackerLoadState) setTrackerLoading('');
+            if (changedView || snapshot.version !== prevVersion) {
+                render({newData: true, refit: changedView, keepPage: !changedView && !state.follow});
+            }
+            showPackets();
+            updateStatus();
+            reportViewed();
+        } catch (error) {
+            if (historyRequest !== controller) return;
+            if (trackerLoadState) setTrackerLoading('error');
+            else setStatus('Disconnected', 'error');
+        } finally {
+            if (historyRequest === controller) {
+                historyRequest = null;
+                if (staleHistories.has(id) && inventoryVersions.get(id) !== inventoryVersion) refresh();
+                else refreshCachedHistories();
+            }
+        }
+    }
+
+    async function refreshCachedHistories() {
+        if (backgroundHistory || historyRequest || document.hidden) return;
+        const id = [...staleHistories].find(id => id !== trackerId);
+        if (!id) return;
+        staleHistories.delete(id);
+        const controller = new AbortController();
+        backgroundHistory = {id, controller};
+        try {
+            const data = await readHistory(id, controller);
+            if (!controller.signal.aborted && histories.has(id) && data.device_id === id) {
+                histories.set(id, historySnapshot(data));
+            }
+        } catch (_) {
+            if (histories.has(id) && id !== trackerId) staleHistories.add(id);
+            return;
+        } finally {
+            backgroundHistory = null;
+        }
+        refreshCachedHistories();
+    }
+
+    function updateHistoryInventory(devices) {
+        const next = new Map(devices.map(device => [device.id, JSON.stringify([
+            device.name, device.report_count, device.last_received_at, device.packet_count,
+            device.status_format, device.temp_unit, device.key_saved,
+        ])]));
+        next.set('all', JSON.stringify([...next].sort()));
+        for (const id of histories.keys()) {
+            if (!next.has(id)) {
+                histories.delete(id);
+                staleHistories.delete(id);
+                if (backgroundHistory?.id === id) backgroundHistory.controller.abort();
+            } else if (inventoryVersions.has(id) && next.get(id) !== inventoryVersions.get(id)) {
+                staleHistories.add(id);
+            }
+        }
+        inventoryVersions = next;
+        if (staleHistories.has(trackerId)) refresh();
+        refreshCachedHistories();
+    }
+
+    $('retryTracker').onclick = () => {
+        setTrackerLoading('loading');
+        refresh();
+    };
+    document.addEventListener('gantu:tracker-select', event => showTracker(event.detail));
+    document.addEventListener('gantu:tracker-inventory', event => updateHistoryInventory(event.detail));
 
     let registration;
     async function preparePush() {
@@ -1528,17 +1870,15 @@
         if (existing) {
             $('pushstatus').textContent = 'Notifications are enabled on this device.';
             $('testpush').hidden = false;
-            $('pushbutton').textContent = 'Notifications enabled';
+            ($('pushbutton').querySelector('span') || $('pushbutton')).textContent = 'Notifications enabled';
             await authFetch('/api/subscribe', {
                 method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(existing)
             });
         }
     }
-
     function bytes(s) {
         return Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
     }
-
     $('pushbutton').onclick = async () => {
         try {
             if (/iPhone|iPad/.test(navigator.userAgent) && !navigator.standalone && !matchMedia('(display-mode: standalone)').matches) {
@@ -1558,7 +1898,7 @@
             });
             if (!r.ok) throw Error('Could not save subscription');
             $('pushstatus').textContent = 'Enabled. New collected sightings will notify this device.';
-            $('pushbutton').textContent = 'Notifications enabled';
+            ($('pushbutton').querySelector('span') || $('pushbutton')).textContent = 'Notifications enabled';
             $('testpush').hidden = false;
         } catch (e) {
             $('pushstatus').textContent = e.message;
@@ -1569,20 +1909,24 @@
         toast(r.ok ? 'Test notification sent' : 'Could not deliver a test notification');
     };
 
-    render();
-    updateStatus();
+    document.addEventListener('DOMContentLoaded', () => {
+        if (initialTracker !== trackerId) {
+            showTracker({id: initialTracker});
+        } else {
+            render();
+            updateStatus();
+            refresh();
+        }
+    }, {once: true});
+
     preparePush().catch(() => {});
-    refresh();
     setInterval(refresh, 10000);
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden) {
-            lastFrameAt = 0;
+            reportViewed();
             refresh();
         }
     });
     window.addEventListener('resize', () => { map.resize(); applyPadding(false); });
-    window.addEventListener('hashchange', () => {
-        const nextDev = new URLSearchParams(location.hash.slice(1)).get('device');
-        if (nextDev && nextDev !== currentDeviceId) activateDevice(nextDev);
-    });
+    document.addEventListener('gantu:refresh', refresh);
 })();

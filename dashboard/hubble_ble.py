@@ -13,6 +13,19 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.cmac import CMAC
 
 
+# The gantu sensor payload, as in gantu-tag's tools/hubble_decode.py and configs/hubble-template.cfg.
+VCC_UNIT, TEMP_UNIT = 0.03125, 0.01  # V and degC per count
+
+
+def parse_sensors(payload: bytes, temp_unit: float = TEMP_UNIT) -> dict:
+    """7-byte gantu sensor payload: VCC (1), temperature (2, signed), advertising count (4); little-endian."""
+    if len(payload) != 7:
+        raise ValueError(f"expected 7 bytes, got {len(payload)}")
+    return {"vcc_v": round(payload[0] * VCC_UNIT, 3),
+            "temp_c": round(int.from_bytes(payload[1:3], "little", signed=True) * temp_unit, 2),
+            "adv_count": int.from_bytes(payload[3:7], "little")}
+
+
 def aes_block(key, block):
     return Cipher(algorithms.AES(key), modes.ECB()).encryptor().update(block)
 
