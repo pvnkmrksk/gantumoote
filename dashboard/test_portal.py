@@ -189,6 +189,59 @@ class PortalTests(unittest.TestCase):
             self.assertEqual(self.portal.apple_fetch_status()["state"], "ok")
             self.assertEqual(self.portal.apple_failures, 0)
 
+    def test_apple_waits_for_ntp_sync_and_persists_backoff_diagnostics(self):
+        import sqlite3
+        from types import SimpleNamespace
+
+        timesync = self.root / "timesync"
+        timesync.mkdir()
+        marker = timesync / "synchronized"
+        stop = threading.Event()
+        push = lambda *_: None
+
+        with (
+            patch("dashboard.portal.TIMESYNC_MARKER", marker),
+            patch("dashboard.portal.time.time", return_value=1000) as clock,
+            patch(
+                "dashboard.portal.subprocess.run",
+                side_effect=[
+                    SimpleNamespace(stdout=json.dumps({"ok": False, "error": "UnauthorizedError", "http_status": 401})),
+                    SimpleNamespace(stdout=json.dumps({"ok": True, "devices": {}})),
+                ],
+            ) as worker,
+        ):
+            self.portal.apple(stop, push)
+            self.assertEqual(worker.call_count, 0)
+            self.assertEqual(self.portal.apple_failures, 0)
+            self.assertEqual(self.portal.device(self.primary)["state"], "backoff")
+            self.assertEqual(self.portal.device(self.primary)["error"], "ClockUnsynchronized")
+            self.assertEqual(self.portal.apple_fetch_status()["error"], "ClockUnsynchronized")
+
+            # Repeating while still unsynchronized does not spam duplicate diagnostic rows.
+            clock.return_value = 1020
+            self.portal.apple(stop, push)
+            self.assertEqual(worker.call_count, 0)
+
+            # As soon as NTP creates the synchronized marker, the next tick polls immediately without waiting out delay.
+            marker.write_text("")
+            clock.return_value = 1025
+            self.portal.apple(stop, push)
+            self.assertEqual(worker.call_count, 1)
+            self.assertEqual(self.portal.device(self.primary)["error"], "UnauthorizedError:401")
+
+            clock.return_value = 3000
+            self.portal.apple(stop, push)
+            self.assertEqual(worker.call_count, 2)
+            self.assertEqual(self.portal.device(self.primary)["state"], "ok")
+            self.assertIsNone(self.portal.device(self.primary)["error"])
+
+        diag_db = self.root / "secrets" / "ble-diagnostics.sqlite3"
+        with sqlite3.connect(diag_db) as db:
+            errors = db.execute(
+                "SELECT subject, state FROM events WHERE source='findmy_error' ORDER BY rowid"
+            ).fetchall()
+        self.assertEqual(errors, [("backoff", "ClockUnsynchronized"), ("backoff", "UnauthorizedError:401")])
+
     def connect(self):
         self.portal.connect({"org_id": "org-test", "token": "synthetic-token"})
         with self.portal.db() as c:

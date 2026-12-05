@@ -200,6 +200,7 @@ def analyze(day, tags, comparison=(), lux_files=(), *, root=DATA, folder=None):
         "day": day.isoformat(), "through": timestamp(through), "lux_bins": len(lux),
         "heartbeat_minutes": dict(Counter(source for _, source, _, state in health if state == "heartbeat")),
         "findmy_poll_states": dict(Counter(state for _, source, _, state in health if source == "findmy")),
+        "findmy_errors": dict(Counter(state for _, source, _, state in health if source == "findmy_error")),
         "comparison": list(comparison), "comparison_peak_5min": peak(combined, start),
         "comparison_peak_30min": peak(combined, start, 6), "tags": results,
     }

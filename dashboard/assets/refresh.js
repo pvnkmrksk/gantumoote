@@ -45,8 +45,11 @@
         }
         if (result.state === 'needs_login') return 'Apple sign-in is needed to fetch sightings.';
         if (result.state === 'backoff') {
+            if (result.error === 'ClockUnsynchronized') {
+                return 'Waiting for system clock (NTP) sync before checking Apple.';
+            }
             const time = new Date(result.retry_at).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
-            return 'Apple check paused. Retrying at ' + time + '.';
+            return 'Apple check paused' + (result.error ? ' (' + result.error + ')' : '') + '. Retrying at ' + time + '.';
         }
         return 'Dashboard refreshed.';
     }

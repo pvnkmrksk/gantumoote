@@ -43,12 +43,16 @@ def record(root, events):
         db.executemany("INSERT OR IGNORE INTO events VALUES (?, ?, ?, ?)", events)
 
 
-def record_poll(root, state, tags):
+def record_poll(root, state, tags, error=None):
     if not tags:
         return
     when = stamp(datetime.now(timezone.utc))
+    rows = [(when, "findmy", tag, state) for tag in tags]
+    if error:
+        rows.append((when, "findmy_error", state, str(error)[:120]))
+        logging.warning("Find My %s (%s): %s", state, len(tags), error)
     try:
-        record(root, ((when, "findmy", tag, state) for tag in tags))
+        record(root, rows)
     except (OSError, sqlite3.Error):
         logging.warning("Could not save Find My polling diagnostics.")
 

@@ -144,7 +144,7 @@
             waiting: report_count ? 'Check scheduled' : 'Awaiting first check',
             needs_login: 'Apple sign-in needed',
             needs_connection: 'Reconnect Hubble',
-            backoff: 'Retry scheduled',
+            backoff: device.error === 'ClockUnsynchronized' ? 'Syncing clock' : 'Retry scheduled',
         }[state] || state.replaceAll('_', ' ');
         const countLabel = report_count + (report_count === 1 ? ' sighting' : ' sightings');
         const details = node('div', '');

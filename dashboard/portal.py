@@ -27,6 +27,17 @@ from .settings import PROJECT, REGISTRY, write_private
 
 DEFAULT_APPLE_POLL_MINUTES = 20
 ALL_TRACKERS = "all"
+TIMESYNC_MARKER = Path("/run/systemd/timesync/synchronized")
+CLOCK_RETRY_SECONDS = 15
+
+
+def clock_synchronized():
+    """Wait for systemd-timesyncd on hosts without a battery-backed RTC before minting 30s CoreADI OTPs."""
+    if TIMESYNC_MARKER.exists():
+        return True
+    if TIMESYNC_MARKER.parent.is_dir():
+        return False
+    return True
 
 # The chip's temperature unit is global, so a tag that also sends temperature in its Find My status byte
 # (0.5 degC steps) sends Hubble's 2-byte temperature in 0.5 degC too. Set per Hubble device.
@@ -146,6 +157,7 @@ class Portal:
         self.apple_next = 0
         self.apple_failures = 0
         self.apple_login = None
+        self.apple_waiting_clock = False
         self.apple_sign_in = BrowserSignIn(self.apple_signed_in)
         self.apple_running = False
         self.apple_progress = {"state": "idle"}
@@ -498,7 +510,7 @@ class Portal:
             packets.append(entry)
         return {"packets": packets}
 
-    def status(self, ids, state, error=None, delay=0):
+    def status(self, ids, state, error=None, delay=0, *, record=True):
         from .diagnostics import POLL_STATES, record_poll
 
         findmy_tags = []
@@ -512,7 +524,8 @@ class Portal:
                 ).fetchone()
                 if device and state in POLL_STATES and device[1] == "openhaystack":
                     findmy_tags.append(device[0])
-        record_poll(self.root, state, findmy_tags)
+        if record:
+            record_poll(self.root, state, findmy_tags, error=error)
 
     def save_reports(self, d, reports):
         added = 0
@@ -603,6 +616,8 @@ class Portal:
 
     def apple(self, stop, push):
         with self.lock:
+            if self.apple_waiting_clock and clock_synchronized():
+                self.apple_next = 0
             if self.apple_running or time.time() < self.apple_next or self.apple_sign_in.active():
                 return
             ds = [d for d in self.devices() if d["provider"] == "openhaystack" and d["active"]]
@@ -615,6 +630,27 @@ class Portal:
                 if newly_added:
                     self.status(newly_added, "needs_login", self.apple_login)
                 return
+            if not clock_synchronized():
+                delay = CLOCK_RETRY_SECONDS
+                self.apple_next = time.time() + delay
+                first_wait = not self.apple_waiting_clock
+                self.apple_waiting_clock = True
+                self.status(
+                    [d["id"] for d in ds],
+                    "backoff",
+                    "ClockUnsynchronized",
+                    delay=delay,
+                    record=first_wait,
+                )
+                retry_at = datetime.fromtimestamp(self.apple_next, timezone.utc).isoformat()
+                self.apple_progress = {
+                    **self.apple_progress,
+                    "state": "backoff",
+                    "error": "ClockUnsynchronized",
+                    "retry_at": retry_at,
+                }
+                return
+            self.apple_waiting_clock = False
             self.status([d["id"] for d in ds], "polling")
             self.apple_next = 0
             self.apple_running = True
@@ -686,9 +722,19 @@ class Portal:
                 if isinstance(e, ProviderError):
                     delay = max(delay, e.retry, 900 if e.code == 429 else 0)
                 self.apple_next = time.time() + delay
-                self.status(ids, "backoff", e.name if isinstance(e, ProviderError) else type(e).__name__, delay)
+                detail = (
+                    f"{e.name}:{e.code}"
+                    if isinstance(e, ProviderError) and e.code
+                    else (e.name if isinstance(e, ProviderError) else type(e).__name__)
+                )
+                self.status(ids, "backoff", detail, delay)
                 retry_at = datetime.fromtimestamp(self.apple_next, timezone.utc).isoformat()
-                self.apple_progress = {**self.apple_progress, "state": "backoff", "retry_at": retry_at}
+                self.apple_progress = {
+                    **self.apple_progress,
+                    "state": "backoff",
+                    "error": detail,
+                    "retry_at": retry_at,
+                }
 
     def hubble_request(self, con, path, cursor=None, query=None):
         token = json.loads((self.root / con["secret_file"]).read_text())["token"]
