@@ -87,7 +87,13 @@
     let lastFollowPanAt = 0;
     let lastFootprintZoom = null;
     let lastFootprintKey = '';
-    let idleStepPhase = 0;
+    let waveCursor = 0;
+    let idleWaveRaf = null;
+    let lastWaveAt = 0;
+    let lastWavePaintAt = 0;
+    let lastAccuracySyncAt = 0;
+    let lastAccuracyEmpty = true;
+    let lastWalkerFeetKey = '';
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
     let mapReady = false;
     let saveTimer, toastTimer, pendingCamera = null;
@@ -134,9 +140,25 @@
         return r;
     }
 
-    const fullDate = t => new Date(t).toLocaleString();
-    const clock = t => new Date(t).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
-    const shortClock = t => new Date(t).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+    const fmtFullDate = new Intl.DateTimeFormat(undefined, {
+        year: 'numeric', month: 'numeric', day: 'numeric',
+        hour: 'numeric', minute: '2-digit', second: '2-digit',
+    });
+    const fmtDateOnly = new Intl.DateTimeFormat(undefined);
+    const fmtClock = new Intl.DateTimeFormat([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+    const fmtShortClock = new Intl.DateTimeFormat([], {hour: '2-digit', minute: '2-digit'});
+    const fmtMonthDay = new Intl.DateTimeFormat([], {month: 'short', day: 'numeric'});
+    const fmtMonthDayTime = new Intl.DateTimeFormat([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'});
+    const fmtHistoryRow = new Intl.DateTimeFormat([], {
+        month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit',
+    });
+    const fullDate = t => fmtFullDate.format(new Date(t));
+    const clock = t => fmtClock.format(new Date(t));
+    const shortClock = t => fmtShortClock.format(new Date(t));
+    const setText = (el, text) => {
+        const next = String(text);
+        if (el.textContent !== next) el.textContent = next;
+    };
     const ago = t => {
         const ms = typeof t === 'number' ? t : Date.parse(t);
         const minutes = Math.max(0, Math.floor((Date.now() - ms) / 60000));
@@ -226,6 +248,20 @@
         return T.visualProgress(r.time, visible[0]?.time || 0, visible.at(-1)?.time || 0);
     }
 
+    function updateLegendCursor(activeTime = null) {
+        const cursor = $('legendCursor');
+        const grad = $('ageGradient');
+        const t = activeTime ?? visible[selected]?.time ?? null;
+        if (visible.length && t !== null) {
+            const p = T.visualProgress(t, visible[0].time, visible.at(-1).time);
+            if (cursor.hidden) cursor.hidden = false;
+            grad.style.setProperty('--cursor-pct', (p * 100).toFixed(1) + '%');
+            grad.style.setProperty('--cursor-color', T.color(p, palette()));
+        } else if (!cursor.hidden) {
+            cursor.hidden = true;
+        }
+    }
+
     function updateLegend(activeTime = null) {
         const table = T.palettes[palette()];
         const stops = table.filter((_, i) => i % 16 === 0);
@@ -246,16 +282,7 @@
             $('oldestLabel').textContent = 'Oldest';
             $('newestLabel').textContent = 'Newest';
         }
-        const cursor = $('legendCursor');
-        const t = activeTime ?? visible[selected]?.time ?? null;
-        if (visible.length && t !== null) {
-            const p = T.visualProgress(t, visible[0].time, visible.at(-1).time);
-            cursor.hidden = false;
-            grad.style.setProperty('--cursor-pct', (p * 100).toFixed(1) + '%');
-            grad.style.setProperty('--cursor-color', T.color(p, palette()));
-        } else {
-            cursor.hidden = true;
-        }
+        updateLegendCursor(activeTime);
     }
 
     applyAppearance();
@@ -362,6 +389,8 @@
         if (style) {
             mapMode = mode;
             mapReady = false;
+            lastWalkerFeetKey = '';
+            syncIdleWave();
             $('map').dataset.ready = 'false';
             hideTip();
             map.setStyle(style, {diff: false});
@@ -392,7 +421,13 @@
         const z = map.getZoom();
         if (lastFootprintZoom === null || Math.abs(z - lastFootprintZoom) >= 0.45) {
             refreshFootprints(true);
-            if (activeRevealTime() !== null) applyPlaybackPaint(activeRevealTime());
+            const rev = activeRevealTime();
+            if (rev !== null) {
+                const groups = groupSightings();
+                const walker = computeWalker(rev, groups);
+                syncLiveHead(rev, groups, walker);
+                applyPlaybackPaint(rev, walker);
+            }
         }
     });
 
@@ -678,20 +713,65 @@
                 ? T.bearingDegrees(series[idx - 1], series[idx])
                 : T.bearingDegrees(series[0], series[1]);
         }
-        const head = revealTime !== null
-            ? T.walkerAtTime(series, revealTime, {
-                gap: state.gap, smooth: state.smooth, median: state.median,
-                curve: painted, wavy: painted,
-            })
-            : {
-                longitude: current.longitude,
-                latitude: current.latitude,
-                bearing: staticBearing,
-                time: current.time,
-                sighting: current,
-                resting: true,
+        let stridePair = null;
+        let normalizedFeet = null;
+        if (painted && state.steps && revealTime !== null && mapReady && series.length && typeof T.activeStridePair === 'function') {
+            stridePair = T.activeStridePair(series, revealTime, {
+                zoom: map.getZoom(),
+                gap: state.gap,
+                smooth: state.smooth,
+                median: state.median,
+                wavy: painted,
+                palette: palette(),
+                first,
+                last,
+            });
+            if (stridePair && Array.isArray(stridePair.feet) && stridePair.feet.length) {
+                const defaultColor = stridePair.walker?.color || T.color(1, palette());
+                normalizedFeet = stridePair.feet.map(f => normalizeFootFeature(f, defaultColor)).filter(Boolean);
+            }
+        }
+        let head = null;
+        if (stridePair && (stridePair.walker || normalizedFeet?.length)) {
+            let lng = stridePair.walker?.longitude;
+            let lat = stridePair.walker?.latitude;
+            if ((!Number.isFinite(lng) || !Number.isFinite(lat)) && normalizedFeet?.length) {
+                const refLng = normalizedFeet[0].geometry.coordinates[0];
+                lng = refLng + normalizedFeet.reduce((sum, f) =>
+                    sum + (((f.geometry.coordinates[0] - refLng + 540) % 360) - 180), 0
+                ) / normalizedFeet.length;
+                lat = normalizedFeet.reduce((sum, f) => sum + f.geometry.coordinates[1], 0) / normalizedFeet.length;
+            }
+            const fallbackHead = !stridePair.walker?.sighting
+                ? T.walkerAtTime(series, revealTime, {
+                    gap: state.gap, smooth: state.smooth, median: state.median,
+                    curve: painted, wavy: painted,
+                })
+                : null;
+            head = {
+                longitude: lng,
+                latitude: lat,
+                bearing: stridePair.walker?.bearing ?? normalizedFeet?.at(-1)?.properties?.bearing ?? fallbackHead?.bearing ?? 18,
+                time: stridePair.walker?.time ?? fallbackHead?.time ?? revealTime,
+                sighting: stridePair.walker?.sighting || fallbackHead?.sighting || current,
+                resting: Boolean(stridePair.resting),
             };
-        if (!head) return null;
+        } else {
+            head = revealTime !== null
+                ? T.walkerAtTime(series, revealTime, {
+                    gap: state.gap, smooth: state.smooth, median: state.median,
+                    curve: painted, wavy: painted,
+                })
+                : {
+                    longitude: current.longitude,
+                    latitude: current.latitude,
+                    bearing: staticBearing,
+                    time: current.time,
+                    sighting: current,
+                    resting: true,
+                };
+        }
+        if (!head || !Number.isFinite(head.longitude) || !Number.isFinite(head.latitude)) return null;
         const p = T.visualProgress(head.time, first, last);
         const temp = tempText(head.sighting);
         const subtitle = revealTime !== null
@@ -706,94 +786,154 @@
             time: head.time,
             sighting: head.sighting,
             color: painted ? T.color(Math.max(0.72, p), palette()) : T.color(p, palette()),
+            resting: Boolean(head.resting),
             walking: Boolean(player && !head.resting),
             scrubbing: Boolean(!player && revealTime !== null && !head.resting),
+            stridePair,
+            normalizedFeet,
+            series,
+            first,
+            last,
         };
     }
 
-    function walkerFeetFeatures(walker) {
-        if (!walker || !mapReady || mapMode !== 'watercolor' || !state.steps) return [];
-        const bearing = Number((walker.bearing || 0).toFixed(1));
-        const pt = map.project([walker.longitude, walker.latitude]);
-        const rad = bearing * Math.PI / 180;
-        const fx = Math.sin(rad), fy = -Math.cos(rad);
-
-        if (!walker.walking && !walker.scrubbing) {
-            // Azkaban corridor linger: subtle restless weight-shift / boot pivot every few seconds.
-            if (reducedMotion.matches) {
-                return [{
-                    type: 'Feature',
-                    properties: {icon: 'walk-step-stance', bearing, color: walker.color, footOpacity: 0.96},
-                    geometry: {type: 'Point', coordinates: [walker.longitude, walker.latitude]},
-                }];
-            }
-            const t = performance.now() / 1000;
-            const fidget = Math.sin(t * 1.15) * Math.pow(Math.max(0, Math.sin(t * 0.43)), 2);
-            const leftShift = 1.6 * fidget;
-            const rightShift = -1.2 * fidget;
-            const leftPt = map.unproject([pt.x + fx * leftShift, pt.y + fy * leftShift]);
-            const rightPt = map.unproject([pt.x + fx * rightShift, pt.y + fy * rightShift]);
-            return [
-                {
-                    type: 'Feature',
-                    properties: {
-                        icon: 'walk-step-left',
-                        bearing: Number(((bearing - 5 + fidget * 9 + 360) % 360).toFixed(1)),
-                        color: walker.color,
-                        footOpacity: 0.96,
-                    },
-                    geometry: {type: 'Point', coordinates: [leftPt.lng, leftPt.lat]},
+    function normalizeFootFeature(item, fallbackColor) {
+        if (!item) return null;
+        if (item.type === 'Feature' && item.geometry?.coordinates) {
+            const props = item.properties || {};
+            return {
+                type: 'Feature',
+                properties: {
+                    icon: props.icon || 'walk-step-stance',
+                    bearing: Number.isFinite(Number(props.bearing))
+                        ? Number((((Number(props.bearing) % 360) + 360) % 360).toFixed(1))
+                        : 18,
+                    color: props.color || fallbackColor,
+                    footOpacity: Number.isFinite(Number(props.footOpacity ?? props.opacity))
+                        ? Number(Number(props.footOpacity ?? props.opacity).toFixed(3))
+                        : 0.96,
                 },
-                {
-                    type: 'Feature',
-                    properties: {
-                        icon: 'walk-step-right',
-                        bearing: Number(((bearing + 6 - fidget * 6 + 360) % 360).toFixed(1)),
-                        color: walker.color,
-                        footOpacity: 0.94,
-                    },
-                    geometry: {type: 'Point', coordinates: [rightPt.lng, rightPt.lat]},
-                },
-            ];
+                geometry: item.geometry,
+            };
         }
-
-        const period = clamp(480 / Math.pow(Math.max(0.5, state.speed), 0.24), 240, 520);
-        const phase = walker.walking
-            ? ((performance.now() / period) % 1)
-            : (((Number($('timeline').value) || 0) * 3.2) % 1 + 1) % 1;
-        const leftLeads = phase < 0.5;
-        const u = (phase * 2) % 1;
-        const leadFwd = 10.5 - 21.0 * u;
-        const trailFwd = -10.5 - 3.5 * u;
-        const leadOpacity = u < 0.16 ? (0.35 + 0.65 * (u / 0.16)) : 0.99;
-        const trailOpacity = Math.max(0.06, 0.88 * (1 - u * 1.15));
-
-        const leftFwd = leftLeads ? leadFwd : trailFwd;
-        const rightFwd = leftLeads ? trailFwd : leadFwd;
-        const leftPt = map.unproject([pt.x + fx * leftFwd, pt.y + fy * leftFwd]);
-        const rightPt = map.unproject([pt.x + fx * rightFwd, pt.y + fy * rightFwd]);
-        return [
-            {
-                type: 'Feature',
-                properties: {
-                    icon: 'walk-step-left',
-                    bearing: Number(((bearing + 355) % 360).toFixed(1)),
-                    color: walker.color,
-                    footOpacity: Number((leftLeads ? leadOpacity : trailOpacity).toFixed(3)),
-                },
-                geometry: {type: 'Point', coordinates: [leftPt.lng, leftPt.lat]},
+        const lng = item.longitude ?? item.lng ?? item.coordinates?.[0];
+        const lat = item.latitude ?? item.lat ?? item.coordinates?.[1];
+        if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
+        return {
+            type: 'Feature',
+            properties: {
+                icon: item.icon || 'walk-step-stance',
+                bearing: Number.isFinite(Number(item.bearing))
+                    ? Number((((Number(item.bearing) % 360) + 360) % 360).toFixed(1))
+                    : 18,
+                color: item.color || fallbackColor,
+                footOpacity: Number.isFinite(Number(item.footOpacity ?? item.opacity))
+                    ? Number(Number(item.footOpacity ?? item.opacity).toFixed(3))
+                    : 0.96,
             },
-            {
-                type: 'Feature',
-                properties: {
-                    icon: 'walk-step-right',
-                    bearing: Number(((bearing + 5) % 360).toFixed(1)),
-                    color: walker.color,
-                    footOpacity: Number((leftLeads ? trailOpacity : leadOpacity).toFixed(3)),
-                },
-                geometry: {type: 'Point', coordinates: [rightPt.lng, rightPt.lat]},
-            },
-        ];
+            geometry: {type: 'Point', coordinates: [lng, lat]},
+        };
+    }
+
+    function fallbackStrideFeet(walker, revealTime) {
+        const bearing = Number((((walker.bearing || 0) % 360 + 360) % 360).toFixed(1));
+        const stance = () => [{
+            type: 'Feature',
+            properties: {icon: 'walk-step-stance', bearing, color: walker.color, footOpacity: 0.96},
+            geometry: {type: 'Point', coordinates: [walker.longitude, walker.latitude]},
+        }];
+        if (revealTime === null || (!walker.walking && !walker.scrubbing) || !walker.series || walker.series.length < 2) {
+            return stance();
+        }
+        const segs = T.segments(walker.series, state.gap).map(raw =>
+            state.smooth ? T.smooth(raw, state.median) : raw
+        );
+        const seg = segs.find(s => s.length >= 2 && revealTime >= s[0].time && revealTime <= s.at(-1).time);
+        if (!seg) return stance();
+
+        const stride = Math.max(2.5, T.strideForZoom(map.getZoom(), walker.latitude));
+        const cum = [0];
+        for (let i = 1; i < seg.length; i++) {
+            cum.push(cum[i - 1] + T.distanceMeters(seg[i - 1], seg[i]));
+        }
+        const totalDist = cum.at(-1);
+        if (totalDist < stride * 0.5) return stance();
+
+        let lo = 0, hi = seg.length - 2;
+        while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1;
+            if (seg[mid].time <= revealTime) lo = mid;
+            else hi = mid - 1;
+        }
+        const legDt = seg[lo + 1].time - seg[lo].time;
+        const legU = legDt > 0 ? clamp((revealTime - seg[lo].time) / legDt, 0, 1) : 1;
+        const distAlong = cum[lo] + (cum[lo + 1] - cum[lo]) * legU;
+        const stepK = Math.floor(distAlong / stride);
+        const stepFrac = clamp((distAlong / stride) - stepK, 0, 1);
+
+        const sampleAtDist = sMeters => {
+            const target = clamp(sMeters, 0, totalDist);
+            let k = 0;
+            while (k < seg.length - 2 && cum[k + 1] < target) k++;
+            const dLeg = cum[k + 1] - cum[k];
+            const u = dLeg > 0.01 ? clamp((target - cum[k]) / dLeg, 0, 1) : 0;
+            const tSample = seg[k].time + (seg[k + 1].time - seg[k].time) * u;
+            return T.walkerAtTime(seg, tSample, {gap: state.gap, curve: true, wavy: true});
+        };
+
+        const leadSample = sampleAtDist(stepK * stride);
+        if (!leadSample) return stance();
+        const leadIcon = stepK % 2 === 0 ? 'walk-step-left' : 'walk-step-right';
+        const leadOpacity = stepFrac < 0.24
+            ? 0.36 + 0.63 * (0.5 - 0.5 * Math.cos(Math.PI * (stepFrac / 0.24)))
+            : 0.99;
+        const leadFeature = normalizeFootFeature({
+            longitude: leadSample.longitude,
+            latitude: leadSample.latitude,
+            bearing: leadSample.bearing,
+            icon: leadIcon,
+            color: walker.color,
+            footOpacity: leadOpacity,
+        }, walker.color);
+
+        if (stepK < 1) return leadFeature ? [leadFeature] : stance();
+        const trailSample = sampleAtDist((stepK - 1) * stride);
+        const trailIcon = stepK % 2 === 0 ? 'walk-step-right' : 'walk-step-left';
+        const trailOpacity = Math.max(0.16, 0.90 * (0.5 + 0.5 * Math.cos(Math.PI * Math.min(1, stepFrac * 1.12))));
+        const trailFeature = trailSample ? normalizeFootFeature({
+            longitude: trailSample.longitude,
+            latitude: trailSample.latitude,
+            bearing: trailSample.bearing,
+            icon: trailIcon,
+            color: walker.color,
+            footOpacity: trailOpacity,
+        }, walker.color) : null;
+        return [trailFeature, leadFeature].filter(Boolean);
+    }
+
+    function walkerFeetFeatures(walker, revealTime = null) {
+        if (!walker || !mapReady || mapMode !== 'watercolor' || !state.steps) return [];
+        if (walker.normalizedFeet?.length) {
+            return walker.normalizedFeet.map(f => normalizeFootFeature(f, walker.color)).filter(Boolean);
+        }
+        const painted = mapMode === 'watercolor';
+        const pair = walker.stridePair ?? (revealTime !== null && walker.series?.length && typeof T.activeStridePair === 'function'
+            ? T.activeStridePair(walker.series, revealTime, {
+                zoom: map.getZoom(),
+                gap: state.gap,
+                smooth: state.smooth,
+                median: state.median,
+                wavy: painted,
+                palette: palette(),
+                first: walker.first,
+                last: walker.last,
+            })
+            : null);
+        if (pair && Array.isArray(pair.feet) && pair.feet.length) {
+            const feet = pair.feet.map(f => normalizeFootFeature(f, walker.color)).filter(Boolean);
+            if (feet.length) return feet;
+        }
+        return fallbackStrideFeet(walker, revealTime);
     }
 
     function refreshFootprints(force = false) {
@@ -829,58 +969,124 @@
         map.getSource('walk-steps').setData(fc(steps));
     }
 
-    function azkabanWakeMatch(headPhase) {
-        // High-visibility Azkaban stride wave: baseline trail stays crisp & bold (>= 0.78) so older paths never turn faint,
-        // while the rolling 7-step walking train blooms up to 1.0 full wet ink.
-        const expr = ['match', ['get', 'stepMod'], -1, 0.96];
-        for (let m = 0; m < 18; m++) {
-            const behind = (headPhase - m + 18) % 18;
-            let mult;
-            if (behind < 0.85) mult = 0.82 + 0.42 * (behind / 0.85);
-            else if (behind <= 6.6) mult = 1.24 - 0.22 * ((behind - 0.85) / 5.75);
-            else if (behind <= 11.2) mult = 1.02 - 0.22 * ((behind - 6.6) / 4.6);
-            else mult = 0.80;
-            expr.push(m, Number(mult.toFixed(3)));
+    const WAVE_PERIOD = 14;
+    const WAVE_RISE = 2.0;
+    const WAVE_TAIL = 4.8;
+
+    function marauderWaveOpacityExpr(cursor) {
+        // Smooth raised-cosine 14-step Marauder stride wave over m = 0..13:
+        // 0.74 crisp parchment baseline -> smooth cosine rise to 1.0 wet ink -> smooth cosine ease back to 0.74.
+        const weights = [];
+        for (let m = 0; m < WAVE_PERIOD; m++) {
+            const behind = ((cursor - m) % WAVE_PERIOD + WAVE_PERIOD) % WAVE_PERIOD;
+            let bell = 0;
+            if (behind < WAVE_RISE) {
+                bell = 0.5 - 0.5 * Math.cos(Math.PI * (behind / WAVE_RISE));
+            } else if (behind < WAVE_RISE + WAVE_TAIL) {
+                bell = 0.5 + 0.5 * Math.cos(Math.PI * ((behind - WAVE_RISE) / WAVE_TAIL));
+            }
+            weights.push(Number((0.74 + 0.26 * bell).toFixed(4)));
         }
-        expr.push(0.90);
-        return expr;
+        const matchExpr = [
+            'match',
+            ['coalesce', ['get', 'stepMod'], ['get', 'stepPhase'], -1],
+            -1, 0.94,
+        ];
+        for (let k = 0; k < WAVE_PERIOD * 2; k++) {
+            matchExpr.push(k, weights[k % WAVE_PERIOD]);
+        }
+        matchExpr.push(0.84);
+        const stepWave = [
+            'case',
+            ['==', ['get', 'icon'], 'walk-step-stance'], 0.94,
+            matchExpr,
+        ];
+        return [
+            'min', 1.0,
+            ['max', 0.72, [
+                '*',
+                stepWave,
+                ['+', 0.84, ['*', 0.18, ['coalesce', ['get', 'baseOpacity'], 0.90]]],
+            ]],
+        ];
+    }
+
+    function shouldAnimateIdleWave() {
+        return document.visibilityState === 'visible'
+            && !reducedMotion.matches
+            && mapReady
+            && mapMode === 'watercolor'
+            && state.steps
+            && (!inOverview() || state.trails)
+            && !player
+            && scrubTime === null
+            && visible.length >= 2
+            && Boolean(map.getLayer('walk-footprints'));
+    }
+
+    function tickIdleWave(ts) {
+        idleWaveRaf = null;
+        if (!shouldAnimateIdleWave()) {
+            lastWaveAt = 0;
+            lastWavePaintAt = 0;
+            return;
+        }
+        const dt = lastWaveAt ? Math.min(64, Math.max(0, ts - lastWaveAt)) : 16.67;
+        lastWaveAt = ts;
+        waveCursor = (waveCursor + dt * 0.0036) % WAVE_PERIOD;
+        if (!map.isMoving() && (!lastWavePaintAt || ts - lastWavePaintAt >= 15)) {
+            lastWavePaintAt = ts;
+            map.setPaintProperty('walk-footprints', 'icon-opacity', marauderWaveOpacityExpr(waveCursor));
+        }
+        idleWaveRaf = requestAnimationFrame(tickIdleWave);
+    }
+
+    function syncIdleWave() {
+        if (shouldAnimateIdleWave()) {
+            if (!idleWaveRaf) {
+                lastWaveAt = 0;
+                lastWavePaintAt = 0;
+                idleWaveRaf = requestAnimationFrame(tickIdleWave);
+            }
+        } else if (idleWaveRaf) {
+            cancelAnimationFrame(idleWaveRaf);
+            idleWaveRaf = null;
+            lastWaveAt = 0;
+            lastWavePaintAt = 0;
+        }
     }
 
     // Pure GPU expressions unveil footsteps & ink at 60-120fps without rebuilding GeoJSON per frame.
-    function applyPlaybackPaint(revealTime) {
+    function applyPlaybackPaint(revealTime, walker = null) {
         if (!mapReady || !map.getLayer('walk-footprints')) return;
         const painted = mapMode === 'watercolor';
-        const baseRouteOpacity = painted && state.steps
-            ? ['*', ['coalesce', ['get', 'baseOpacity'], .88], .88]
-            : ['coalesce', ['get', 'baseOpacity'], .94];
+        const showHistory = !inOverview() || state.trails;
+        const stepsActive = painted && state.steps && showHistory;
 
         if (revealTime === null || !visible.length) {
-            if (painted && !reducedMotion.matches && state.steps && visible.length >= 2) {
-                map.setPaintProperty('walk-footprints', 'icon-opacity', [
-                    'min', 1.0,
-                    ['max', 0.70, [
-                        '*',
-                        ['coalesce', ['get', 'baseOpacity'], .90],
-                        azkabanWakeMatch(idleStepPhase)
-                    ]]
-                ]);
+            if (stepsActive && !reducedMotion.matches && visible.length >= 2) {
+                map.setPaintProperty('walk-footprints', 'icon-opacity', marauderWaveOpacityExpr(waveCursor));
             } else {
-                map.setPaintProperty('walk-footprints', 'icon-opacity', ['coalesce', ['get', 'baseOpacity'], .92]);
+                map.setPaintProperty('walk-footprints', 'icon-opacity', ['coalesce', ['get', 'baseOpacity'], 0.90]);
             }
-            map.setPaintProperty('walk-footprints', 'icon-halo-width', painted ? 1.85 : 1.35);
-            map.setPaintProperty('walk-route-line', 'line-opacity', baseRouteOpacity);
-            if (map.getLayer('walk-route-casing')) {
-                map.setPaintProperty('walk-route-casing', 'line-opacity', painted ? 0.72 : 0.88);
+            map.setPaintProperty('walk-footprints', 'icon-halo-width', painted ? 1.1 : 1.35);
+            map.setPaintProperty('walk-route-line', 'line-opacity',
+                stepsActive ? 0.18 : ['coalesce', ['get', 'baseOpacity'], painted ? 0.88 : 0.94]
+            );
+            if (map.getLayer('walk-route-casing') && !stepsActive) {
+                map.setPaintProperty('walk-route-casing', 'line-opacity', painted ? 0.42 : 0.88);
             }
-            if (map.getLayer('walk-route-arrows')) {
+            if (map.getLayer('walk-route-arrows') && !stepsActive) {
                 map.setPaintProperty('walk-route-arrows', 'icon-opacity', painted ? 0.78 : 0.85);
             }
-            if (map.getLayer('walk-route-wash')) {
-                map.setPaintProperty('walk-route-wash', 'line-opacity', 0.20);
+            if (map.getLayer('walk-route-wash') && !stepsActive) {
+                map.setPaintProperty('walk-route-wash', 'line-opacity', 0.18);
             }
-            map.setPaintProperty('walk-dots', 'circle-opacity', painted ? (state.steps ? .28 : .90) : .98);
-            if (map.getLayer('walk-point-wash')) {
-                map.setPaintProperty('walk-point-wash', 'circle-opacity', .22);
+            if (!stepsActive) {
+                map.setPaintProperty('walk-dots', 'circle-opacity', painted ? 0.88 : 0.98);
+            }
+            if (map.getLayer('walk-point-wash') && !stepsActive) {
+                map.setPaintProperty('walk-point-wash', 'circle-opacity', 0.20);
             }
             return;
         }
@@ -888,119 +1094,173 @@
         const first = visible[0].time;
         const span = Math.max(60000, visible.at(-1).time - first);
         const rel = revealTime - first;
-        const fadeIn = Math.max(600, Math.min(35000, span * 0.009));
-        const wake = Math.max(fadeIn * 3.0, Math.min(18 * 60000, span * 0.075));
-        const evaporate = wake * 2.4;
-        const delta = ['-', rel, ['get', 't']];
+        const fadeIn = clamp(span * 0.0035, 350, 12000);
+        const wake = clamp(fadeIn * 3.5, 3500, 120000);
+        const evaporate = wake * 3.0;
 
-        map.setPaintProperty('walk-footprints', 'icon-opacity', [
-            'min', 1.0,
-            ['max', 0, [
-                '*',
-                ['interpolate', ['linear'], delta,
-                    -1, 0,
-                    0, 0,
-                    fadeIn, 1.35,
-                    wake, 1.15,
-                    evaporate, 0.92
+        if (stepsActive) {
+            const rawTrailTime = Number.isFinite(walker?.stridePair?.trailTime)
+                ? walker.stridePair.trailTime
+                : revealTime;
+            const relTrail = rawTrailTime - first;
+            const cutoff = relTrail - fadeIn * 0.25;
+            const trailDelta = ['-', cutoff, ['get', 't']];
+            const baseStepOpacity = ['coalesce', ['get', 'baseOpacity'], 0.84];
+            map.setPaintProperty('walk-footprints', 'icon-opacity', [
+                'case',
+                ['>', ['get', 't'], cutoff], 0,
+                [
+                    'min', 1.0,
+                    [
+                        '*',
+                        baseStepOpacity,
+                        [
+                            'interpolate', ['linear'], trailDelta,
+                            0, 0,
+                            fadeIn * 0.4, 0.65,
+                            fadeIn, 1.15,
+                            wake, 1.05,
+                            evaporate, 1.0,
+                        ],
+                    ],
                 ],
-                ['coalesce', ['get', 'baseOpacity'], .90]
-            ]]
-        ]);
-        map.setPaintProperty('walk-footprints', 'icon-halo-width', [
-            'interpolate', ['linear'], delta,
-            -1, 0,
-            0, 2.2,
-            wake, 1.95,
-            evaporate, painted ? 1.75 : 1.35
-        ]);
-        map.setPaintProperty('walk-route-line', 'line-opacity', [
-            'case',
-            ['<=', ['get', 't1'], rel], painted ? .86 : .94,
-            ['<=', ['get', 't0'], rel], painted ? .65 : .74,
-            0.14
-        ]);
-        if (map.getLayer('walk-route-casing')) {
-            map.setPaintProperty('walk-route-casing', 'line-opacity', [
+            ]);
+            map.setPaintProperty('walk-footprints', 'icon-halo-width', [
                 'case',
-                ['<=', ['get', 't1'], rel], painted ? 0.72 : 0.88,
-                0.16
+                ['>', ['get', 't'], cutoff], 0,
+                [
+                    'interpolate', ['linear'], trailDelta,
+                    0, 0,
+                    fadeIn, 1.15,
+                    wake, 1.1,
+                ],
             ]);
         }
-        if (map.getLayer('walk-route-arrows')) {
-            map.setPaintProperty('walk-route-arrows', 'icon-opacity', [
+        if (state.route && showHistory) {
+            map.setPaintProperty('walk-route-line', 'line-opacity', stepsActive ? [
                 'case',
-                ['<=', ['get', 't1'], rel], painted ? 0.80 : 0.86,
-                0.0
+                ['<=', ['get', 't1'], rel], 0.18,
+                ['<=', ['get', 't0'], rel], 0.12,
+                0.03,
+            ] : [
+                'case',
+                ['<=', ['get', 't1'], rel], painted ? 0.86 : 0.94,
+                ['<=', ['get', 't0'], rel], painted ? 0.65 : 0.74,
+                0.14,
             ]);
+            if (!stepsActive && map.getLayer('walk-route-casing')) {
+                map.setPaintProperty('walk-route-casing', 'line-opacity', [
+                    'case',
+                    ['<=', ['get', 't1'], rel], painted ? 0.42 : 0.88,
+                    0.12,
+                ]);
+            }
+            if (!stepsActive && map.getLayer('walk-route-arrows')) {
+                map.setPaintProperty('walk-route-arrows', 'icon-opacity', [
+                    'case',
+                    ['<=', ['get', 't1'], rel], painted ? 0.78 : 0.86,
+                    0.0,
+                ]);
+            }
+            if (!stepsActive && map.getLayer('walk-route-wash')) {
+                map.setPaintProperty('walk-route-wash', 'line-opacity', [
+                    'case',
+                    ['<=', ['get', 't1'], rel], 0.18,
+                    0.03,
+                ]);
+            }
         }
-        if (map.getLayer('walk-route-wash')) {
-            map.setPaintProperty('walk-route-wash', 'line-opacity', [
+        if (!stepsActive && state.points) {
+            map.setPaintProperty('walk-dots', 'circle-opacity', [
                 'case',
-                ['<=', ['get', 't1'], rel], .18,
-                0.03
+                ['<=', ['get', 't'], rel], painted ? 0.84 : 0.96,
+                0.08,
             ]);
-        }
-        map.setPaintProperty('walk-dots', 'circle-opacity', [
-            'case',
-            ['<=', ['get', 't'], rel], painted ? (state.steps ? .18 : .82) : .96,
-            0.08
-        ]);
-        if (map.getLayer('walk-point-wash')) {
-            map.setPaintProperty('walk-point-wash', 'circle-opacity', [
-                'case',
-                ['<=', ['get', 't'], rel], .22,
-                0.03
-            ]);
+            if (map.getLayer('walk-point-wash')) {
+                map.setPaintProperty('walk-point-wash', 'circle-opacity', [
+                    'case',
+                    ['<=', ['get', 't'], rel], 0.20,
+                    0.03,
+                ]);
+            }
         }
     }
 
-    function syncLiveHead(revealTime, groups = null) {
+    function syncLiveHead(revealTime, groups = null, precomputedWalker = undefined) {
         if (!mapReady || !map.getSource('walk-latest')) return;
         const overview = inOverview();
-        const latestGroups = (groups || groupSightings()).map(group => group.at(-1)).filter(Boolean);
+        const grouped = groups || groupSightings();
+        const latestGroups = grouped.map(group => group.at(-1)).filter(Boolean);
         const current = visible[selected];
-        const walker = computeWalker(revealTime, groups);
+        const walker = precomputedWalker !== undefined ? precomputedWalker : computeWalker(revealTime, grouped);
 
         if (overview && revealTime === null) {
             map.getSource('walk-latest').setData(fc(state.points ? latestGroups.map(sighting =>
                 markerFeature(sighting, {color: trackerPinColor(sighting)})
             ) : []));
-            if (map.getSource('walk-walker')) map.getSource('walk-walker').setData(fc([]));
+            if (map.getSource('walk-walker') && lastWalkerFeetKey !== '[]') {
+                lastWalkerFeetKey = '[]';
+                map.getSource('walk-walker').setData(fc([]));
+            }
             const accuracy = state.circle && current
                 ? mapView.accuracy(current, T.color(ageProgress(current), palette()), mapMode === 'watercolor')
                 : [];
+            lastAccuracyEmpty = accuracy.length === 0;
             map.getSource('walk-accuracy').setData(fc(accuracy));
             syncWalkerBanner(null);
             showTrackerPins(latestGroups, current);
-            return;
+            return walker;
         }
 
         if (!walker) {
             map.getSource('walk-latest').setData(fc([]));
-            if (map.getSource('walk-walker')) map.getSource('walk-walker').setData(fc([]));
+            if (map.getSource('walk-walker') && lastWalkerFeetKey !== '[]') {
+                lastWalkerFeetKey = '[]';
+                map.getSource('walk-walker').setData(fc([]));
+            }
+            lastAccuracyEmpty = true;
             map.getSource('walk-accuracy').setData(fc([]));
             syncWalkerBanner(null);
             showTrackerPins([], null);
-            return;
+            return null;
         }
 
         const painted = mapMode === 'watercolor';
-        map.getSource('walk-latest').setData(fc((painted ? (state.points || state.steps) : state.points) ? [{
+        const showLatestPoint = painted
+            ? (revealTime === null ? (state.points || state.steps) : (!state.steps && state.points))
+            : state.points;
+        map.getSource('walk-latest').setData(fc(showLatestPoint ? [{
             type: 'Feature',
             properties: {color: walker.color},
             geometry: {type: 'Point', coordinates: [walker.longitude, walker.latitude]},
         }] : []));
         if (map.getSource('walk-walker')) {
-            map.getSource('walk-walker').setData(fc(walkerFeetFeatures(walker)));
+            const feet = walkerFeetFeatures(walker, revealTime);
+            const feetKey = JSON.stringify(feet);
+            if (feetKey !== lastWalkerFeetKey) {
+                lastWalkerFeetKey = feetKey;
+                map.getSource('walk-walker').setData(fc(feet));
+            }
         }
-        const accTarget = revealTime !== null
-            ? {...walker.sighting, longitude: walker.longitude, latitude: walker.latitude}
-            : (current || walker.sighting);
-        const accuracy = state.circle && accTarget
-            ? mapView.accuracy(accTarget, walker.color, painted)
-            : [];
-        map.getSource('walk-accuracy').setData(fc(accuracy));
+        if (Boolean(player) && painted && state.steps) {
+            if (!lastAccuracyEmpty) {
+                lastAccuracyEmpty = true;
+                map.getSource('walk-accuracy').setData(fc([]));
+            }
+        } else {
+            const now = performance.now();
+            if (revealTime === null || !player || now - lastAccuracySyncAt >= 60) {
+                lastAccuracySyncAt = now;
+                const accTarget = revealTime !== null
+                    ? {...walker.sighting, longitude: walker.longitude, latitude: walker.latitude}
+                    : (current || walker.sighting);
+                const accuracy = state.circle && accTarget
+                    ? mapView.accuracy(accTarget, walker.color, painted)
+                    : [];
+                lastAccuracyEmpty = accuracy.length === 0;
+                map.getSource('walk-accuracy').setData(fc(accuracy));
+            }
+        }
 
         // Unfolded parchment scroll ribbon in Watercolor; clean on-point scientific view in Street!
         if (overview) {
@@ -1009,6 +1269,29 @@
         } else {
             showTrackerPins([], null);
             syncWalkerBanner(painted ? walker : null);
+        }
+        return walker;
+    }
+
+    function syncSelectedPointStyle(selectedId) {
+        const painted = mapMode === 'watercolor';
+        const showHistory = !inOverview() || state.trails;
+        const stepsActive = painted && state.steps && showHistory;
+        const selectedPoint = ['==', ['get', 'id'], selectedId || ''];
+        if (map.getLayer('walk-waypoint')) {
+            map.setFilter('walk-waypoint', selectedPoint);
+        }
+        if (map.getLayer('walk-dots') && !stepsActive) {
+            map.setPaintProperty('walk-dots', 'circle-radius', [
+                'case', selectedPoint, painted ? 6.2 : 7.0,
+                painted ? 4.2 : 4.5,
+            ]);
+            map.setPaintProperty('walk-dots', 'circle-stroke-color', [
+                'case', selectedPoint,
+                state.mode === 'street' && state.theme === 'dark' ? '#fcfdbf' : '#182230',
+                painted ? '#f5ebd6' : '#ffffff',
+            ]);
+            map.setPaintProperty('walk-dots', 'circle-stroke-width', ['case', selectedPoint, 2.3, 1.35]);
         }
     }
 
@@ -1052,18 +1335,26 @@
         const route = state.route && showHistory ? groups.flatMap(group => T.routeFeatures(group, routeOptions)) : [];
         map.getSource('walk-route').setData(fc(route));
 
+        lastWalkerFeetKey = '';
+        lastAccuracyEmpty = false;
         refreshFootprints();
-        syncLiveHead(revealTime, groups);
+        const activeWalker = syncLiveHead(revealTime, groups);
 
-        const selectedPoint = ['==', ['get', 'id'], current?.id || ''];
+        const stepsActive = painted && state.steps && showHistory;
         if (map.getLayer('walk-footprints')) {
-            map.setLayoutProperty('walk-footprints', 'visibility', painted && state.steps && showHistory ? 'visible' : 'none');
+            map.setLayoutProperty('walk-footprints', 'visibility', stepsActive ? 'visible' : 'none');
+        }
+        if (map.getLayer('walk-route-line')) {
+            map.setLayoutProperty('walk-route-line', 'visibility', state.route && showHistory ? 'visible' : 'none');
         }
         if (map.getLayer('walk-route-casing')) {
-            map.setLayoutProperty('walk-route-casing', 'visibility', state.route && showHistory ? 'visible' : 'none');
+            map.setLayoutProperty('walk-route-casing', 'visibility', state.route && showHistory && !stepsActive ? 'visible' : 'none');
+        }
+        if (map.getLayer('walk-route-wash')) {
+            map.setLayoutProperty('walk-route-wash', 'visibility', painted && state.route && showHistory && !stepsActive ? 'visible' : 'none');
         }
         if (map.getLayer('walk-route-arrows')) {
-            map.setLayoutProperty('walk-route-arrows', 'visibility', state.route && showHistory ? 'visible' : 'none');
+            map.setLayoutProperty('walk-route-arrows', 'visibility', state.route && showHistory && !stepsActive ? 'visible' : 'none');
         }
         if (map.getLayer('walk-walker-feet')) {
             map.setLayoutProperty('walk-walker-feet', 'visibility', painted && state.steps ? 'visible' : 'none');
@@ -1072,27 +1363,20 @@
             map.setLayoutProperty('walk-academic-head', 'visibility', !painted && state.points ? 'visible' : 'none');
         }
         if (map.getLayer('walk-point-wash')) {
-            map.setLayoutProperty('walk-point-wash', 'visibility', painted && state.points && !state.steps ? 'visible' : 'none');
+            map.setLayoutProperty('walk-point-wash', 'visibility', painted && state.points && !stepsActive ? 'visible' : 'none');
         }
         if (map.getLayer('walk-waypoint')) {
-            map.setLayoutProperty('walk-waypoint', 'visibility', painted && (state.points || state.steps) ? 'visible' : 'none');
-            map.setFilter('walk-waypoint', selectedPoint);
+            map.setLayoutProperty('walk-waypoint', 'visibility', painted && !state.steps && state.points ? 'visible' : 'none');
         }
 
-        map.setLayoutProperty('walk-dots', 'visibility', state.points ? 'visible' : 'none');
-        map.setPaintProperty('walk-dots', 'circle-radius', [
-            'case', selectedPoint, painted ? 6.2 : 7.0,
-            painted && state.steps ? 2.4 : 4.5
-        ]);
-        map.setPaintProperty('walk-dots', 'circle-stroke-opacity', painted ? (state.steps ? .20 : .75) : .96);
-        map.setPaintProperty('walk-dots', 'circle-stroke-color', [
-            'case', selectedPoint,
-            state.mode === 'street' && state.theme === 'dark' ? '#fcfdbf' : '#182230',
-            state.mode === 'watercolor' ? '#f5ebd6' : '#ffffff'
-        ]);
-        map.setPaintProperty('walk-dots', 'circle-stroke-width', ['case', selectedPoint, 2.3, painted && state.steps ? 0.8 : 1.35]);
+        map.setLayoutProperty('walk-dots', 'visibility', state.points && !stepsActive ? 'visible' : 'none');
+        if (!stepsActive) {
+            map.setPaintProperty('walk-dots', 'circle-stroke-opacity', painted ? 0.78 : 0.96);
+        }
+        syncSelectedPointStyle(current?.id || '');
 
-        applyPlaybackPaint(revealTime);
+        applyPlaybackPaint(revealTime, activeWalker);
+        syncIdleWave();
 
         $('map').dataset.smoothing = String(state.smooth);
         $('map').dataset.footsteps = String(state.steps);
@@ -1305,17 +1589,17 @@
         if (state.window === 'all' && state.lo === 0 && state.hi === 1000) return 'All history';
         const dFrom = new Date(b.from), dTo = new Date(b.to);
         const sameDay = dFrom.toDateString() === dTo.toDateString();
-        const startStr = `${dFrom.toLocaleDateString([], {month: 'short', day: 'numeric'})} ${shortClock(b.from)}`;
+        const startStr = `${fmtMonthDay.format(dFrom)} ${shortClock(b.from)}`;
         const endStr = sameDay
             ? shortClock(b.to)
-            : `${dTo.toLocaleDateString([], {month: 'short', day: 'numeric'})} ${shortClock(b.to)}`;
+            : `${fmtMonthDay.format(dTo)} ${shortClock(b.to)}`;
         return `${startStr} – ${endStr}`;
     }
 
     function selectionDetails(liveSnap = null) {
         const r = visible[selected];
         const device = r?.device_name || '';
-        $('observationDevice').textContent = device;
+        setText($('observationDevice'), device);
         $('observationDevice').hidden = !device;
         $('openObservationTracker').hidden = !device;
 
@@ -1327,49 +1611,51 @@
         $('next').disabled = selected < 0 || selected >= visible.length - 1;
         $('play').disabled = visible.length < 2;
         $('loopPlay').disabled = visible.length < 2;
-        $('position').textContent = visible.length ? `${selected + 1} / ${visible.length}` : '0 / 0';
+        setText($('position'), visible.length ? `${selected + 1} / ${visible.length}` : '0 / 0');
 
         const badge = $('chapterBadge');
         const playNote = $('playbackNote');
         if (liveSnap?.isGap) {
             const jumpText = `↷ +${T.shortSpan(liveSnap.gapMs / 60000)} later`;
-            badge.textContent = jumpText;
+            setText(badge, jumpText);
             badge.hidden = false;
-            playNote.textContent = jumpText;
+            setText(playNote, jumpText);
             playNote.hidden = false;
         } else if (player) {
             const remSec = playSchedule ? Math.max(1, Math.ceil((playSchedule.totalMs - playCursor) / (1000 * state.speed))) : 0;
-            badge.textContent = `Walking · ${state.speed}×`;
+            setText(badge, `Walking · ${state.speed}×`);
             badge.hidden = false;
-            playNote.textContent = remSec ? `${state.speed}× · ${remSec}s left` : `${state.speed}×`;
+            setText(playNote, remSec ? `${state.speed}× · ${remSec}s left` : `${state.speed}×`);
             playNote.hidden = false;
         } else {
-            badge.textContent = '';
+            setText(badge, '');
             badge.hidden = true;
-            playNote.textContent = '';
+            setText(playNote, '');
             playNote.hidden = true;
         }
 
-        $('observationLabel').textContent = !r ? 'Sighting'
+        setText($('observationLabel'), !r ? 'Sighting'
             : player ? 'Replaying journey'
-            : selected === visible.length - 1 ? 'Latest in this view' : 'Selected sighting';
+            : selected === visible.length - 1 ? 'Latest in this view' : 'Selected sighting');
 
         const displayTime = liveSnap ? liveSnap.worldTime : r?.timestamp;
-        $('selectedTime').textContent = r ? clock(displayTime) : (trackerLoadState ? 'Loading…' : 'No sightings');
-        $('selectedMeta').textContent = r
-            ? `${new Date(displayTime).toLocaleDateString()} · ${ago(displayTime)} · ±${r.accuracy_m} m${r.temp_c != null ? ' · ' + tempText(r) : ''}`
-            : (trackerLoadState ? trackerLoadMessage() : 'Widen the time window to see saved sightings');
-        $('coordinates').textContent = r ? `${r.latitude.toFixed(6)}, ${r.longitude.toFixed(6)}` : '';
+        setText($('selectedTime'), r ? clock(displayTime) : (trackerLoadState ? 'Loading…' : 'No sightings'));
+        setText($('selectedMeta'), r
+            ? `${fmtDateOnly.format(new Date(displayTime))} · ${ago(displayTime)} · ±${r.accuracy_m} m${r.temp_c != null ? ' · ' + tempText(r) : ''}`
+            : (trackerLoadState ? trackerLoadMessage() : 'Widen the time window to see saved sightings'));
+        setText($('coordinates'), r ? `${r.latitude.toFixed(6)}, ${r.longitude.toFixed(6)}` : '');
 
-        const latest = archive.reports.at(-1);
-        $('deviceAge').textContent = latest ? 'Last seen ' + ago(latest.timestamp) : 'No sightings yet';
-        $('checked').textContent = archive.checked_at ? 'Fetched ' + clock(archive.checked_at) : 'Waiting for first fetch';
-        if (trackerLoadState) {
-            $('checked').textContent = trackerLoadMessage();
-            $('deviceAge').textContent = $('checked').textContent;
+        if (!liveSnap) {
+            const latest = archive.reports.at(-1);
+            setText($('deviceAge'), latest ? 'Last seen ' + ago(latest.timestamp) : 'No sightings yet');
+            setText($('checked'), archive.checked_at ? 'Fetched ' + clock(archive.checked_at) : 'Waiting for first fetch');
+            if (trackerLoadState) {
+                setText($('checked'), trackerLoadMessage());
+                setText($('deviceAge'), $('checked').textContent);
+            }
+            const b = bounds();
+            setText($('rangeLabel'), formatRangeLabel(b));
         }
-        const b = bounds();
-        $('rangeLabel').textContent = formatRangeLabel(b);
         syncPlayheadUI(liveSnap ? liveSnap.worldTime : (scrubTime ?? r?.time ?? null));
     }
 
@@ -1448,13 +1734,17 @@
             d.style.height = Math.max(2, n / max * 25) + 'px';
             d.style.background = uiColor(p);
             d.style.opacity = inWin ? (n ? '0.95' : '0.32') : '0.16';
-            d.title = `${n} saved ${n === 1 ? 'sighting' : 'sightings'} · ${new Date(tMid).toLocaleString([], {
-                month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
-            })}`;
+            d.title = `${n} saved ${n === 1 ? 'sighting' : 'sightings'} · ${fmtMonthDayTime.format(new Date(tMid))}`;
             if (inWin) d.className = 'in-window';
             return d;
         }));
         syncPlayheadUI(activeRevealTime());
+    }
+
+    function syncHistoryActiveRow() {
+        for (const row of $('historyList').children) {
+            row.classList.toggle('active', row.dataset.id === state.at);
+        }
     }
 
     function renderHistory() {
@@ -1463,12 +1753,11 @@
         $('historyList').replaceChildren(...all.slice(start, start + PAGE).map(r => {
             const b = document.createElement('button');
             b.type = 'button';
+            b.dataset.id = r.id;
             b.className = 'history-row' + (r.id === state.at ? ' active' : '');
             b.style.setProperty('--age-color', uiColor(ageProgress(r)));
             const a = document.createElement('span'), c = document.createElement('span');
-            a.textContent = new Date(r.timestamp).toLocaleString([], {
-                month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit'
-            });
+            a.textContent = fmtHistoryRow.format(new Date(r.timestamp));
             c.textContent = (r.temp_c != null ? tempText(r) + ' · ' : '') + '± ' + r.accuracy_m + ' m';
             if (r.device_name) {
                 const device = document.createElement('strong');
@@ -1518,7 +1807,7 @@
 
     function stopPlay(resetReveal = false) {
         if (player) {
-            cancelAnimationFrame(player);
+            if (player > 0) cancelAnimationFrame(player);
             player = null;
         }
         lastFrameAt = 0;
@@ -1537,25 +1826,21 @@
             selected = idx;
             if (visible[selected]) state.at = visible[selected].id;
             const targetPage = Math.floor((visible.length - 1 - selected) / PAGE);
-            if (targetPage !== page) page = targetPage;
-            renderHistory();
-            if (mapReady && map.getLayer('walk-waypoint')) {
-                const selectedPoint = ['==', ['get', 'id'], visible[selected]?.id || ''];
-                map.setFilter('walk-waypoint', selectedPoint);
-                map.setPaintProperty('walk-dots', 'circle-radius', ['case', selectedPoint, 6.5, state.steps ? 2.75 : 4.2]);
-                map.setPaintProperty('walk-dots', 'circle-stroke-color', [
-                    'case', selectedPoint,
-                    state.mode === 'street' && state.theme === 'dark' ? '#ddf0fc' : '#28334c',
-                    state.mode === 'watercolor' ? '#fbf4e7' : '#ffffff'
-                ]);
+            if (targetPage !== page) {
+                page = targetPage;
+                renderHistory();
+            } else {
+                syncHistoryActiveRow();
             }
+            if (mapReady) syncSelectedPointStyle(visible[selected]?.id || '');
         }
         $('timeline').value = snap.floatIndex.toFixed(3);
         selectionDetails(snap);
-        updateLegend(snap.worldTime);
-        applyPlaybackPaint(snap.worldTime);
-        syncLiveHead(snap.worldTime);
-        const walker = computeWalker(snap.worldTime);
+        updateLegendCursor(snap.worldTime);
+        const groups = groupSightings();
+        const walker = computeWalker(snap.worldTime, groups);
+        applyPlaybackPaint(snap.worldTime, walker);
+        syncLiveHead(snap.worldTime, groups, walker);
         if (walker) {
             if (forceCamera && state.follow && mapReady) {
                 lastFollowPanAt = performance.now();
@@ -1613,6 +1898,8 @@
         state.follow = true;
         syncFollow();
         setPlayButton(true);
+        player = -1;
+        syncIdleWave();
         drawMap();
         applyLivePlaybackFrame(initialSnap, true);
         player = requestAnimationFrame(tickPlay);
@@ -1721,7 +2008,7 @@
 
     $('timeline').oninput = e => {
         if (player) {
-            cancelAnimationFrame(player);
+            if (player > 0) cancelAnimationFrame(player);
             player = null;
             lastFrameAt = 0;
             setPlayButton(false);
@@ -1735,15 +2022,20 @@
             ? visible[lo].time + (visible[hi].time - visible[lo].time) * frac
             : visible[0].time;
         scrubTime = fIdx >= visible.length - 1 - 0.005 ? null : t;
+        const prevPage = page;
         selected = Math.round(fIdx);
         if (visible[selected]) state.at = visible[selected].id;
         page = Math.floor((visible.length - 1 - selected) / PAGE);
         selectionDetails({worldTime: t, floatIndex: fIdx, isGap: false, gapMs: 0});
-        updateLegend(scrubTime ?? t);
-        applyPlaybackPaint(scrubTime);
-        syncLiveHead(scrubTime);
-        renderHistory();
-        const walker = computeWalker(scrubTime);
+        updateLegendCursor(scrubTime ?? t);
+        if (mapReady) syncSelectedPointStyle(visible[selected]?.id || '');
+        const groups = groupSightings();
+        const walker = computeWalker(scrubTime, groups);
+        applyPlaybackPaint(scrubTime, walker);
+        syncLiveHead(scrubTime, groups, walker);
+        syncIdleWave();
+        if (page !== prevPage) renderHistory();
+        else syncHistoryActiveRow();
         if (walker && mapReady) map.easeTo({center: [walker.longitude, walker.latitude], duration: 120});
         save();
     };
@@ -2120,22 +2412,15 @@
 
     preparePush().catch(() => {});
     setInterval(refresh, 10000);
-    setInterval(() => {
-        if (document.hidden || reducedMotion.matches || !mapReady || mapMode !== 'watercolor' || player || scrubTime !== null || !state.steps || visible.length < 1) {
-            return;
+    reducedMotion.addEventListener('change', () => {
+        if (mapReady) {
+            const rev = activeRevealTime();
+            applyPlaybackPaint(rev, rev !== null ? computeWalker(rev) : null);
         }
-        if (inOverview() && !state.trails) return;
-        idleStepPhase = (idleStepPhase + 0.36) % 18;
-        if (visible.length >= 2 && map.getLayer('walk-footprints')) {
-            applyPlaybackPaint(null);
-        }
-        // Subtle Azkaban corridor weight-shift on the lingering walker's boots
-        if (!inOverview() && map.getSource('walk-walker')) {
-            const walker = computeWalker(null);
-            if (walker) map.getSource('walk-walker').setData(fc(walkerFeetFeatures(walker)));
-        }
-    }, 95);
+        syncIdleWave();
+    });
     document.addEventListener('visibilitychange', () => {
+        syncIdleWave();
         if (!document.hidden) {
             reportViewed();
             refresh();

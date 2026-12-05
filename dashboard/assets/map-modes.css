@@ -315,12 +315,12 @@ html[data-mode="watercolor"] .marauder-vellum {
     z-index: 2;
     pointer-events: none;
     background:
-        radial-gradient(ellipse at 54% 48%, transparent 42%, #9a71441f 76%, #3f25124a 100%),
+        radial-gradient(ellipse at 54% 48%, transparent 56%, #8f673c14 82%, #3a221030 100%),
         linear-gradient(90deg,
-            transparent 33.15%, #593a2016 33.3%, #fff8eb2b 33.45%, transparent 33.6%,
-            transparent 66.55%, #593a2014 66.7%, #fff8eb26 66.85%, transparent 67.0%),
+            transparent 33.20%, #593a2010 33.32%, #fff9ed22 33.44%, transparent 33.56%,
+            transparent 66.58%, #593a200e 66.70%, #fff9ed1f 66.82%, transparent 66.94%),
         linear-gradient(180deg,
-            transparent 49.75%, #593a2012 49.9%, #fff8eb22 50.05%, transparent 50.2%);
+            transparent 49.80%, #593a200d 49.92%, #fff9ed1c 50.04%, transparent 50.16%);
 }
 
 /* Prisoner of Azkaban swallowtail unfolding parchment scroll ribbon over active walker
@@ -328,18 +328,19 @@ html[data-mode="watercolor"] .marauder-vellum {
 html[data-mode] .map-view .walker-banner {
     display: inline-flex;
     align-items: center;
-    max-width: 235px;
-    min-height: 30px;
+    max-width: 196px;
+    min-height: 0;
     width: max-content;
-    padding: 0 12px 4px;
+    padding: 0 9px 2px;
     border: 0;
     border-radius: 0;
     background: transparent;
     color: var(--ink);
     box-shadow: none;
     text-align: center;
-    line-height: 1.15;
+    line-height: 1.12;
     overflow: visible;
+    z-index: 3;
 }
 html[data-mode] .map-view .walker-banner:hover:not(:disabled) {
     background: transparent;
@@ -348,71 +349,77 @@ html[data-mode] .map-view .walker-banner:hover:not(:disabled) {
 .walker-banner::after {
     content: "";
     position: absolute;
-    bottom: 2px;
-    width: 16px;
-    height: calc(100% - 10px);
-    background: linear-gradient(180deg, #e3d3b7, #cbb694);
-    border: 1px solid #75553b;
+    bottom: 1px;
+    width: 12px;
+    height: calc(100% - 8px);
+    background: linear-gradient(180deg, #e5d6bb, #cfb996);
+    border: 1px solid #75563d;
+    opacity: .94;
     z-index: 0;
     pointer-events: none;
 }
 .walker-banner::before {
     left: 0;
-    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 6px 50%);
+    clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%, 4.5px 50%);
 }
 .walker-banner::after {
     right: 0;
-    clip-path: polygon(0 0, 100% 0, calc(100% - 6px) 50%, 100% 100%, 0 100%);
+    clip-path: polygon(0 0, 100% 0, calc(100% - 4.5px) 50%, 100% 100%, 0 100%);
 }
 .walker-banner-copy {
     position: relative;
     z-index: 1;
     display: block;
     min-width: 0;
-    padding: 5px 13px 5px;
-    background: radial-gradient(ellipse at 50% 32%, #fcf6e8, #efe0c3);
-    border: 1px solid #684931;
-    border-radius: 2px;
+    padding: 3px 9px 3.5px;
+    background: radial-gradient(ellipse at 50% 30%, #fcf6e9f7, #efe1c6f2);
+    border: 1px solid #6b4b33;
+    border-radius: 1.5px;
     box-shadow:
-        inset 0 0 0 2px #fbf4e4,
-        inset 0 0 0 2.8px #8c6a4c78,
-        0 4px 12px #24150c3d;
-    transform: rotate(-1.1deg);
-    transition: transform .25s ease;
+        inset 0 0 0 1.5px #fbf4e4,
+        inset 0 0 0 2.2px #8c6a4c66,
+        0 2px 7px #24150c26;
+    transform: translateY(2px) rotate(-0.8deg);
+    transition: transform .22s ease;
 }
 .walker-banner:hover .walker-banner-copy {
-    transform: rotate(0deg) translateY(-1px);
+    transform: translateY(0) rotate(0deg);
 }
 .walker-banner-copy strong {
     display: block;
     font-family: "Palatino Linotype", Palatino, "Book Antiqua", Baskerville, Georgia, serif;
     font-variant: small-caps;
-    font-size: 12.5px;
+    font-size: 11px;
     font-weight: 700;
-    letter-spacing: .055em;
-    color: #23150f;
+    letter-spacing: .05em;
+    line-height: 1.12;
+    color: #24140e;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 184px;
+    max-width: 156px;
 }
 .walker-banner-copy small {
     display: block;
-    margin-top: 1px;
+    margin-top: .5px;
     font-family: "Palatino Linotype", Palatino, Georgia, serif;
     font-style: italic;
-    font-size: 10px;
+    font-size: 9.2px;
+    line-height: 1.1;
     font-weight: 500;
-    color: #5d3b28;
+    color: #5c3a27;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 156px;
     font-variant-numeric: tabular-nums;
 }
 .walker-banner[data-walking="true"] .walker-banner-copy {
-    animation: azkaban-ribbon-sway 1.4s ease-in-out infinite alternate;
+    animation: azkaban-ribbon-sway 1.5s ease-in-out infinite alternate;
 }
 @keyframes azkaban-ribbon-sway {
-    from { transform: rotate(-1.6deg) translateY(0); }
-    to { transform: rotate(-0.4deg) translateY(-1.5px); }
+    from { transform: translateY(2px) rotate(-1.15deg); }
+    to { transform: translateY(.5px) rotate(-0.3deg); }
 }
 
 @media (max-width: 760px) {
@@ -440,10 +447,10 @@ html[data-mode="watercolor"] {
     --focus: #6e2b1f;
     --link: #5e2318;
     --live: #355943;
-    --recency-fresh: #2a1812;
-    --recency-recent: #5c261c;
-    --recency-older: #7d4f38;
-    --recency-stale: #8a735e;
+    --recency-fresh: #160b07;
+    --recency-recent: #42140d;
+    --recency-older: #682218;
+    --recency-stale: #6e3422;
     --unseen: #8c3020;
     --glass: #faf3e4f5;
     --glass-line: #cbb698;
@@ -547,7 +554,7 @@ html[data-mode="street"] .map-view #map {
 html[data-mode="street"][data-theme="dark"] .map-view #map {
     background: #171d24;
 }
-html[data-mode="street"] .map-view :is(.observation-card, .map-buttons button, .walker-banner, dialog) {
+html[data-mode="street"] .map-view :is(.observation-card, .map-buttons button, dialog) {
     border-radius: 9px;
 }
 html[data-mode="street"] .map-view .brand-icon {

@@ -48,19 +48,18 @@
 
     function addPalettes(palettes) {
         // Academic scientific colormaps derived directly from perceptually-uniform D3 Magma:
-        // streetLight trims the pale yellow tail [0..69] of magma_r so even the oldest points pop clearly on white Positron tiles.
+        // streetLight trims the pale yellow tail [0..67] of magma_r so even the oldest points pop clearly on white Positron tiles.
         if (palettes.magma_r && palettes.magma) {
             palettes.streetLight = Array.from({length: 256}, (_, i) =>
-                palettes.magma_r[Math.min(255, Math.round(70 + (i / 255) * 185))]
+                palettes.magma_r[Math.min(255, Math.round(68 + (i / 255) * 187))]
             );
             palettes.streetDark = Array.from({length: 256}, (_, i) =>
                 palettes.magma[Math.min(255, Math.round(42 + (i / 255) * 213))]
             );
         }
-        // High-contrast Prisoner of Azkaban Marauder's Map ink:
-        // every stop stays dark & legible against warm ochre/peach Stamen Watercolor paper,
-        // shifting hue from weathered Prussian ledger-indigo (old) -> damson-mulberry -> Venetian oxblood -> jet iron-gall (new).
-        const azkabanStops = [[58, 79, 118], [108, 42, 74], [116, 26, 20], [22, 12, 8]];
+        // Prisoner-of-Azkaban Marauder's Map ink ramp (high-contrast over warm & purple Stamen Watercolor blocks):
+        // rich warm sepia-chestnut -> aged damson-oxblood -> Venetian mahogany -> wet iron-gall lampblack.
+        const azkabanStops = [[110, 52, 34], [104, 34, 24], [66, 20, 13], [22, 11, 7]];
         palettes.watercolor = Array.from({length: 256}, (_, i) => {
             const n = i / 255 * (azkabanStops.length - 1);
             const segment = Math.min(azkabanStops.length - 2, Math.floor(n));
@@ -94,7 +93,7 @@
         if (!sighting) return [];
         const phase = 2 + Math.sin(sighting.latitude * 843 + sighting.longitude * 127);
         const rings = painted
-            ? [[1, 0, 0], [.65, .15, phase], [.57, .12, phase + .7], [.43, .14, phase + 1.9], [.26, .15, phase + 3.2]]
+            ? [[1, 0, 0], [.65, .09, phase], [.57, .07, phase + .7], [.43, .08, phase + 1.9], [.26, .09, phase + 3.2]]
             : [[1, .10, 0]];
         return rings.map(([fraction, opacity, ripple]) => {
             const fill = circle(sighting, fraction, ripple);
@@ -214,25 +213,26 @@
     }
 
     function drawShoeprint(ctx) {
-        // Bolder Azkaban leather boot print: wider asymmetric ball, pointed-round toe (-Y),
-        // clear 7.5px arch waist gap, and chunky D-shaped stacked heel (+Y) so prints read effortlessly at every zoom.
+        // Refined Victorian leather boot / dress-shoe print (drawn as Left foot; Right mirrors X):
+        // graceful tapered almond toe (-Y), natural asymmetric medial (+X) / lateral (-X) ball contour,
+        // slender arched waist cut (~7.6px crisp separation), and neat D-shaped stacked heel (+Y).
         ctx.beginPath();
-        ctx.moveTo(0.6, -27.2);
-        ctx.bezierCurveTo(-6.6, -27.0, -12.0, -18.8, -11.6, -9.8);
-        ctx.bezierCurveTo(-11.2, -3.2, -8.4, 0.8, -7.0, 2.6);
-        ctx.quadraticCurveTo(-0.2, 1.1, 6.8, 0.9);
-        ctx.bezierCurveTo(6.3, -2.6, 11.4, -6.5, 11.4, -12.2);
-        ctx.bezierCurveTo(11.4, -19.6, 6.4, -27.2, 0.6, -27.2);
+        ctx.moveTo(1.0, -27.5);
+        ctx.bezierCurveTo(-3.5, -27.2, -8.2, -18.8, -8.1, -10.3);
+        ctx.bezierCurveTo(-8.0, -4.6, -5.8, -1.4, -4.7, 1.1);
+        ctx.quadraticCurveTo(-0.3, -0.1, 4.1, 0.5);
+        ctx.bezierCurveTo(3.8, -3.4, 8.3, -6.9, 8.3, -13.1);
+        ctx.bezierCurveTo(8.3, -19.8, 4.8, -27.3, 1.0, -27.5);
         ctx.closePath();
         ctx.fill();
 
-        // Stacked leather heel with curved breast across a bold arch gap.
+        // Neat D-shaped stacked leather heel (~75% of ball width) across a ~7.6px arch gap.
         ctx.beginPath();
-        ctx.moveTo(-7.2, 9.2);
-        ctx.quadraticCurveTo(-0.1, 10.8, 6.8, 8.9);
-        ctx.bezierCurveTo(7.3, 13.6, 7.4, 18.6, 6.3, 21.8);
-        ctx.bezierCurveTo(4.8, 25.4, -5.1, 25.5, -6.8, 21.8);
-        ctx.bezierCurveTo(-7.6, 18.8, -7.5, 13.8, -7.2, 9.2);
+        ctx.moveTo(-6.2, 8.5);
+        ctx.quadraticCurveTo(-0.1, 9.1, 5.9, 8.2);
+        ctx.bezierCurveTo(6.3, 12.4, 6.3, 17.3, 5.3, 20.4);
+        ctx.bezierCurveTo(3.9, 24.0, -4.3, 24.1, -5.7, 20.4);
+        ctx.bezierCurveTo(-6.6, 17.3, -6.5, 12.6, -6.2, 8.5);
         ctx.closePath();
         ctx.fill();
     }
@@ -293,30 +293,30 @@
         cachedFootSDF = {
             "walk-step-left": buildSDF((ctx, c) => {
                 ctx.save();
-                ctx.translate(c - 11.4, c);
-                ctx.rotate(-7 * radians);
+                ctx.translate(c - 10.2, c);
+                ctx.rotate(-6 * radians);
                 drawShoeprint(ctx);
                 ctx.restore();
             }),
             "walk-step-right": buildSDF((ctx, c) => {
                 ctx.save();
-                ctx.translate(c + 11.4, c);
-                ctx.rotate(7 * radians);
+                ctx.translate(c + 10.2, c);
+                ctx.rotate(6 * radians);
                 ctx.scale(-1, 1);
                 drawShoeprint(ctx);
                 ctx.restore();
             }),
             "walk-step-stance": buildSDF((ctx, c) => {
                 ctx.save();
-                ctx.translate(c - 12.4, c + 1);
-                ctx.rotate(-9 * radians);
-                ctx.scale(0.90, 0.90);
+                ctx.translate(c - 11.2, c + 0.5);
+                ctx.rotate(-8 * radians);
+                ctx.scale(0.92, 0.92);
                 drawShoeprint(ctx);
                 ctx.restore();
                 ctx.save();
-                ctx.translate(c + 12.4, c + 1);
-                ctx.rotate(9 * radians);
-                ctx.scale(-0.90, 0.90);
+                ctx.translate(c + 11.2, c + 0.5);
+                ctx.rotate(8 * radians);
+                ctx.scale(-0.92, 0.92);
                 drawShoeprint(ctx);
                 ctx.restore();
             }),
@@ -336,15 +336,15 @@
             ink.lineJoin = "round";
             ink.rotate(-.13);
             ink.beginPath();
-            ink.moveTo(-9, -9);
-            ink.lineTo(9, 9);
-            ink.moveTo(9, -9);
-            ink.lineTo(-9, 9);
-            ink.strokeStyle = "#fbf5e9";
-            ink.lineWidth = 8.5;
+            ink.moveTo(-8.5, -8.5);
+            ink.lineTo(8.5, 8.5);
+            ink.moveTo(8.5, -8.5);
+            ink.lineTo(-8.5, 8.5);
+            ink.strokeStyle = "#f8f1e0";
+            ink.lineWidth = 7.4;
             ink.stroke();
-            ink.strokeStyle = "#3c2848";
-            ink.lineWidth = 4.5;
+            ink.strokeStyle = "#42140d";
+            ink.lineWidth = 3.8;
             ink.stroke();
             return ink.getImageData(0, 0, canvas.width, canvas.height);
         }
@@ -384,32 +384,31 @@
             filter: ['==', ['get', 'edge'], true],
             paint: {
                 'line-color': ['get', 'color'],
-                'line-width': painted ? .95 : 1.2,
-                'line-opacity': painted ? .42 : .72,
+                'line-width': painted ? .85 : 1.2,
+                'line-opacity': painted ? .36 : .72,
                 ...(painted ? {'line-dasharray': [2, 3]} : {}),
             }
         });
 
         const routeLayout = {'line-join': 'round', 'line-cap': 'round'};
-        if (painted) {
-            map.addLayer({
-                id: 'walk-route-wash', type: 'line', source: 'walk-route', layout: routeLayout,
-                paint: {
-                    'line-color': ['get', 'color'],
-                    'line-width': 9.0,
-                    'line-opacity': 0.18,
-                    'line-blur': 2.8,
-                }
-            });
-        }
+        map.addLayer({
+            id: 'walk-route-wash', type: 'line', source: 'walk-route',
+            layout: {...routeLayout, visibility: painted ? 'visible' : 'none'},
+            paint: {
+                'line-color': ['get', 'color'],
+                'line-width': 4.4,
+                'line-opacity': painted ? 0.06 : 0,
+                'line-blur': 2.2,
+            }
+        });
 
-        // Crisp high-contrast parchment/white casing under route lines so trails never vanish into busy streets.
+        // Subtle vellum thread under Watercolor footsteps vs crisp high-contrast academic casing on Street.
         map.addLayer({
             id: 'walk-route-casing', type: 'line', source: 'walk-route', layout: routeLayout,
             paint: {
-                'line-color': painted ? '#fbf5e6' : (darkStreet ? '#141920' : '#ffffff'),
-                'line-width': painted ? 5.6 : 6.2,
-                'line-opacity': painted ? 0.72 : 0.88,
+                'line-color': painted ? '#f8f1e0' : (darkStreet ? '#141920' : '#ffffff'),
+                'line-width': painted ? 3.6 : 6.2,
+                'line-opacity': painted ? 0.35 : 0.88,
             }
         });
 
@@ -417,9 +416,9 @@
             id: 'walk-route-line', type: 'line', source: 'walk-route', layout: routeLayout,
             paint: {
                 'line-color': ['get', 'color'],
-                'line-width': painted ? 2.8 : ['coalesce', ['get', 'weight'], 3.4],
-                'line-opacity': ['coalesce', ['get', 'baseOpacity'], 0.90],
-                ...(painted ? {'line-dasharray': [1.3, 1.8]} : {}),
+                'line-width': painted ? 1.5 : ['coalesce', ['get', 'weight'], 3.4],
+                'line-opacity': painted ? 0.42 : ['coalesce', ['get', 'baseOpacity'], 0.90],
+                ...(painted ? {'line-dasharray': [0.6, 2.4]} : {}),
             }
         });
 
@@ -427,13 +426,13 @@
             id: 'walk-route-arrows', type: 'symbol', source: 'walk-route',
             layout: {
                 'symbol-placement': 'line',
-                'symbol-spacing': 90,
+                'symbol-spacing': painted ? 120 : 90,
                 'icon-image': 'walk-direction-nib',
                 'icon-size': [
                     'interpolate', ['linear'], ['zoom'],
-                    9, 0.42,
-                    14, 0.52,
-                    18, 0.62
+                    9, painted ? 0.34 : 0.42,
+                    14, painted ? 0.42 : 0.52,
+                    18, painted ? 0.50 : 0.62
                 ],
                 'icon-rotation-alignment': 'map',
                 'icon-keep-upright': false,
@@ -442,9 +441,9 @@
             },
             paint: {
                 'icon-color': ['get', 'color'],
-                'icon-opacity': painted ? 0.78 : 0.85,
-                'icon-halo-color': painted ? '#fbf5e6' : (darkStreet ? '#1b232c' : '#ffffff'),
-                'icon-halo-width': 1.25,
+                'icon-opacity': painted ? 0.58 : 0.85,
+                'icon-halo-color': painted ? '#f8f1e0' : (darkStreet ? '#1b232c' : '#ffffff'),
+                'icon-halo-width': painted ? 1.05 : 1.25,
             }
         });
 
@@ -460,54 +459,57 @@
                 'symbol-z-order': 'source',
                 'icon-size': [
                     'interpolate', ['linear'], ['zoom'],
-                    9, painted ? 0.52 : 0.46,
-                    13, painted ? 0.68 : 0.60,
-                    16, painted ? 0.84 : 0.74,
-                    18, painted ? 0.98 : 0.86
+                    9, 0.36,
+                    13, 0.46,
+                    16, 0.56,
+                    18, 0.66
                 ],
             },
             paint: {
                 'icon-color': ['get', 'color'],
                 'icon-opacity': ['coalesce', ['get', 'baseOpacity'], .92],
-                'icon-halo-color': painted ? '#fbf6ea' : (darkStreet ? '#1b232c' : '#ffffff'),
-                'icon-halo-width': painted ? 1.85 : 1.35,
-                'icon-halo-blur': 0.22,
+                'icon-halo-color': painted ? '#f8f1e0' : (darkStreet ? '#1b232c' : '#ffffff'),
+                'icon-halo-width': painted ? 1.1 : 1.2,
+                'icon-halo-blur': painted ? 0.25 : 0.22,
             }
         });
 
         map.addLayer({
             id: 'walk-latest-halo', type: 'circle', source: 'walk-latest',
             paint: {
-                'circle-radius': painted ? 18 : 13,
+                'circle-radius': painted ? 14 : 13,
                 'circle-color': ['get', 'color'],
-                'circle-opacity': painted ? .24 : .18,
-                'circle-blur': painted ? .72 : .35,
+                'circle-opacity': painted ? .16 : .18,
+                'circle-blur': painted ? .78 : .35,
             }
         });
 
-        if (painted) {
-            map.addLayer({
-                id: 'walk-point-wash', type: 'circle', source: 'walk-points',
-                paint: {'circle-radius': 7.5, 'circle-color': ['get', 'color'], 'circle-opacity': .20, 'circle-blur': .78}
-            });
-        }
+        map.addLayer({
+            id: 'walk-point-wash', type: 'circle', source: 'walk-points',
+            layout: {visibility: painted ? 'visible' : 'none'},
+            paint: {'circle-radius': 6.0, 'circle-color': ['get', 'color'], 'circle-opacity': painted ? .12 : 0, 'circle-blur': .78}
+        });
 
         map.addLayer({
             id: 'walk-dots', type: 'circle', source: 'walk-points',
             paint: {
-                'circle-radius': 3.2,
+                'circle-radius': painted ? 2.8 : 4.2,
                 'circle-color': ['get', 'color'],
-                'circle-stroke-color': painted ? '#fbf4e7' : '#ffffff',
-                'circle-stroke-width': 1,
+                'circle-stroke-color': painted ? '#f8f1e0' : (darkStreet ? '#141920' : '#ffffff'),
+                'circle-stroke-width': painted ? 0.9 : 1.25,
             }
         });
 
-        if (painted) {
-            map.addLayer({
-                id: 'walk-waypoint', type: 'symbol', source: 'walk-points',
-                layout: {'icon-image': 'walk-ink-cross', 'icon-size': 0.92, 'icon-allow-overlap': true}
-            });
-        }
+        map.addLayer({
+            id: 'walk-waypoint', type: 'symbol', source: 'walk-points',
+            filter: ['==', ['get', 'id'], ''],
+            layout: {
+                'icon-image': 'walk-ink-cross',
+                'icon-size': 0.82,
+                'icon-allow-overlap': true,
+                visibility: painted ? 'visible' : 'none',
+            }
+        });
 
         // Active walker's live Left & Right Marauder stepping boots on top of the trail.
         map.addLayer({
@@ -521,17 +523,17 @@
                 'icon-ignore-placement': true,
                 'icon-size': [
                     'interpolate', ['linear'], ['zoom'],
-                    9, painted ? 0.68 : 0.62,
-                    14, painted ? 0.88 : 0.78,
-                    18, painted ? 1.08 : 0.96
+                    9, 0.40,
+                    14, 0.54,
+                    18, 0.68
                 ],
             },
             paint: {
                 'icon-color': ['get', 'color'],
-                'icon-opacity': ['coalesce', ['get', 'footOpacity'], 0.99],
-                'icon-halo-color': painted ? '#fbf6ea' : (darkStreet ? '#1b232c' : '#ffffff'),
-                'icon-halo-width': painted ? 2.1 : 1.6,
-                'icon-halo-blur': 0.22,
+                'icon-opacity': ['coalesce', ['get', 'footOpacity'], 0.98],
+                'icon-halo-color': painted ? '#f8f1e0' : (darkStreet ? '#1b232c' : '#ffffff'),
+                'icon-halo-width': painted ? 1.1 : 1.25,
+                'icon-halo-blur': painted ? 0.25 : 0.22,
             }
         });
 
