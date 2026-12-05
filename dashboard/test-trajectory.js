@@ -39,6 +39,20 @@ for(const wavy of [false,true]){
     }
 }
 
+// Speed-based outlier rejection (> 150 km/h spikes, multi-point bursts, bad initial anchor, simultaneous jitter)
+const walkWithSpikes=[
+    point(48.1000,11.5000,0,'badStart'),          // Initial 180km teleport outlier at t=0
+    point(47.6600,9.1750,60000,'a1'),             // Real walk start
+    point(47.6606,9.1754,62000,'a1_simul'),       // Simultaneous iPhone report ~75m away in 2s (must KEEP!)
+    point(47.6615,9.1760,180000,'a2'),            // Normal walk
+    point(47.8200,9.4500,240000,'spike1'),        // ~27km jump in 1 min (~1620 km/h -> REMOVE!)
+    point(47.8300,9.4600,270000,'spike2'),        // Second consecutive bogus point -> REMOVE!
+    point(47.6625,9.1770,360000,'a3'),            // Back on real walk -> KEEP!
+    point(47.6635,9.1780,480000,'a4'),            // Real walk continues -> KEEP!
+];
+const cleaned=T.filterSpeedOutliers(walkWithSpikes,150);
+assert.deepEqual(cleaned.map(p=>p.id),['a1','a1_simul','a2','a3','a4'],'150 km/h filter strips bad start and mid-walk spikes while keeping simultaneous fixes');
+
 // Stationary cluster collapses into resting two-foot stance
 const dwell=[
     point(47.66500,9.17800,0),

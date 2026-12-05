@@ -48,18 +48,19 @@
 
     function addPalettes(palettes) {
         // Academic scientific colormaps derived directly from perceptually-uniform D3 Magma:
-        // streetLight trims the palest 9% cream tip of magma_r so oldest points stay legible on white Positron tiles.
+        // streetLight trims the pale yellow tail [0..69] of magma_r so even the oldest points pop clearly on white Positron tiles.
         if (palettes.magma_r && palettes.magma) {
             palettes.streetLight = Array.from({length: 256}, (_, i) =>
-                palettes.magma_r[Math.min(255, Math.round(22 + (i / 255) * 233))]
+                palettes.magma_r[Math.min(255, Math.round(70 + (i / 255) * 185))]
             );
             palettes.streetDark = Array.from({length: 256}, (_, i) =>
-                palettes.magma[Math.min(255, Math.round(26 + (i / 255) * 229))]
+                palettes.magma[Math.min(255, Math.round(42 + (i / 255) * 213))]
             );
         }
-        // Prisoner of Azkaban Marauder's Map iron-gall ink:
-        // sun-faded tea-stain bistre -> oxidized burnt sienna -> dried Venetian oxblood -> wet lampblack iron-gall
-        const azkabanStops = [[182, 145, 108], [142, 82, 54], [94, 34, 26], [28, 17, 13]];
+        // High-contrast Prisoner of Azkaban Marauder's Map ink:
+        // every stop stays dark & legible against warm ochre/peach Stamen Watercolor paper,
+        // shifting hue from weathered Prussian ledger-indigo (old) -> damson-mulberry -> Venetian oxblood -> jet iron-gall (new).
+        const azkabanStops = [[58, 79, 118], [108, 42, 74], [116, 26, 20], [22, 12, 8]];
         palettes.watercolor = Array.from({length: 256}, (_, i) => {
             const n = i / 255 * (azkabanStops.length - 1);
             const segment = Math.min(azkabanStops.length - 2, Math.floor(n));
@@ -213,25 +214,25 @@
     }
 
     function drawShoeprint(ctx) {
-        // Azkaban end-credits leather boot print: fuller asymmetric ball, pointed-round toe (-Y),
-        // distinct waist cut + D-shaped stacked heel (+Y), and subtle organic ink-bleed dots.
+        // Bolder Azkaban leather boot print: wider asymmetric ball, pointed-round toe (-Y),
+        // clear 7.5px arch waist gap, and chunky D-shaped stacked heel (+Y) so prints read effortlessly at every zoom.
         ctx.beginPath();
-        ctx.moveTo(0.5, -25.4);
-        ctx.bezierCurveTo(-5.2, -25.2, -10.0, -17.8, -9.8, -9.8);
-        ctx.bezierCurveTo(-9.5, -3.6, -7.0, 0.4, -5.9, 2.2);
-        ctx.quadraticCurveTo(-0.2, 0.8, 5.6, 0.6);
-        ctx.bezierCurveTo(5.2, -2.6, 9.5, -6.2, 9.5, -11.6);
-        ctx.bezierCurveTo(9.5, -18.5, 5.3, -25.4, 0.5, -25.4);
+        ctx.moveTo(0.6, -27.2);
+        ctx.bezierCurveTo(-6.6, -27.0, -12.0, -18.8, -11.6, -9.8);
+        ctx.bezierCurveTo(-11.2, -3.2, -8.4, 0.8, -7.0, 2.6);
+        ctx.quadraticCurveTo(-0.2, 1.1, 6.8, 0.9);
+        ctx.bezierCurveTo(6.3, -2.6, 11.4, -6.5, 11.4, -12.2);
+        ctx.bezierCurveTo(11.4, -19.6, 6.4, -27.2, 0.6, -27.2);
         ctx.closePath();
         ctx.fill();
 
-        // Stacked leather heel with curved breast across a crisp 7.5px arch gap.
+        // Stacked leather heel with curved breast across a bold arch gap.
         ctx.beginPath();
-        ctx.moveTo(-5.8, 8.8);
-        ctx.quadraticCurveTo(-0.1, 10.2, 5.5, 8.5);
-        ctx.bezierCurveTo(5.9, 12.8, 6.0, 17.4, 5.1, 20.3);
-        ctx.bezierCurveTo(3.9, 23.6, -4.2, 23.7, -5.5, 20.3);
-        ctx.bezierCurveTo(-6.2, 17.5, -6.1, 13.0, -5.8, 8.8);
+        ctx.moveTo(-7.2, 9.2);
+        ctx.quadraticCurveTo(-0.1, 10.8, 6.8, 8.9);
+        ctx.bezierCurveTo(7.3, 13.6, 7.4, 18.6, 6.3, 21.8);
+        ctx.bezierCurveTo(4.8, 25.4, -5.1, 25.5, -6.8, 21.8);
+        ctx.bezierCurveTo(-7.6, 18.8, -7.5, 13.8, -7.2, 9.2);
         ctx.closePath();
         ctx.fill();
     }
@@ -292,14 +293,14 @@
         cachedFootSDF = {
             "walk-step-left": buildSDF((ctx, c) => {
                 ctx.save();
-                ctx.translate(c - 10.2, c);
+                ctx.translate(c - 11.4, c);
                 ctx.rotate(-7 * radians);
                 drawShoeprint(ctx);
                 ctx.restore();
             }),
             "walk-step-right": buildSDF((ctx, c) => {
                 ctx.save();
-                ctx.translate(c + 10.2, c);
+                ctx.translate(c + 11.4, c);
                 ctx.rotate(7 * radians);
                 ctx.scale(-1, 1);
                 drawShoeprint(ctx);
@@ -307,15 +308,15 @@
             }),
             "walk-step-stance": buildSDF((ctx, c) => {
                 ctx.save();
-                ctx.translate(c - 11.2, c + 1);
+                ctx.translate(c - 12.4, c + 1);
                 ctx.rotate(-9 * radians);
-                ctx.scale(0.92, 0.92);
+                ctx.scale(0.90, 0.90);
                 drawShoeprint(ctx);
                 ctx.restore();
                 ctx.save();
-                ctx.translate(c + 11.2, c + 1);
+                ctx.translate(c + 12.4, c + 1);
                 ctx.rotate(9 * radians);
-                ctx.scale(-0.92, 0.92);
+                ctx.scale(-0.90, 0.90);
                 drawShoeprint(ctx);
                 ctx.restore();
             }),
@@ -395,20 +396,30 @@
                 id: 'walk-route-wash', type: 'line', source: 'walk-route', layout: routeLayout,
                 paint: {
                     'line-color': ['get', 'color'],
-                    'line-width': 7.5,
-                    'line-opacity': ['*', ['coalesce', ['get', 'baseOpacity'], .7], .18],
-                    'line-blur': 3.0,
+                    'line-width': 9.0,
+                    'line-opacity': 0.18,
+                    'line-blur': 2.8,
                 }
             });
         }
+
+        // Crisp high-contrast parchment/white casing under route lines so trails never vanish into busy streets.
+        map.addLayer({
+            id: 'walk-route-casing', type: 'line', source: 'walk-route', layout: routeLayout,
+            paint: {
+                'line-color': painted ? '#fbf5e6' : (darkStreet ? '#141920' : '#ffffff'),
+                'line-width': painted ? 5.6 : 6.2,
+                'line-opacity': painted ? 0.72 : 0.88,
+            }
+        });
 
         map.addLayer({
             id: 'walk-route-line', type: 'line', source: 'walk-route', layout: routeLayout,
             paint: {
                 'line-color': ['get', 'color'],
-                'line-width': painted ? 2.4 : ['coalesce', ['get', 'weight'], 2.4],
-                'line-opacity': ['coalesce', ['get', 'baseOpacity'], painted ? .74 : .82],
-                ...(painted ? {'line-dasharray': [.08, 2.35]} : {}),
+                'line-width': painted ? 2.8 : ['coalesce', ['get', 'weight'], 3.4],
+                'line-opacity': ['coalesce', ['get', 'baseOpacity'], 0.90],
+                ...(painted ? {'line-dasharray': [1.3, 1.8]} : {}),
             }
         });
 
@@ -416,13 +427,13 @@
             id: 'walk-route-arrows', type: 'symbol', source: 'walk-route',
             layout: {
                 'symbol-placement': 'line',
-                'symbol-spacing': 98,
+                'symbol-spacing': 90,
                 'icon-image': 'walk-direction-nib',
                 'icon-size': [
                     'interpolate', ['linear'], ['zoom'],
-                    9, 0.34,
-                    14, 0.42,
-                    18, 0.50
+                    9, 0.42,
+                    14, 0.52,
+                    18, 0.62
                 ],
                 'icon-rotation-alignment': 'map',
                 'icon-keep-upright': false,
@@ -431,9 +442,9 @@
             },
             paint: {
                 'icon-color': ['get', 'color'],
-                'icon-opacity': painted ? 0.52 : 0.58,
-                'icon-halo-color': painted ? '#fbf5e9' : (darkStreet ? '#1b232c' : '#ffffff'),
-                'icon-halo-width': 0.85,
+                'icon-opacity': painted ? 0.78 : 0.85,
+                'icon-halo-color': painted ? '#fbf5e6' : (darkStreet ? '#1b232c' : '#ffffff'),
+                'icon-halo-width': 1.25,
             }
         });
 
@@ -449,18 +460,18 @@
                 'symbol-z-order': 'source',
                 'icon-size': [
                     'interpolate', ['linear'], ['zoom'],
-                    9, painted ? 0.38 : 0.36,
-                    13, painted ? 0.50 : 0.46,
-                    16, painted ? 0.62 : 0.58,
-                    18, painted ? 0.72 : 0.68
+                    9, painted ? 0.52 : 0.46,
+                    13, painted ? 0.68 : 0.60,
+                    16, painted ? 0.84 : 0.74,
+                    18, painted ? 0.98 : 0.86
                 ],
             },
             paint: {
                 'icon-color': ['get', 'color'],
-                'icon-opacity': ['coalesce', ['get', 'baseOpacity'], .88],
-                'icon-halo-color': painted ? '#f5ebd6' : (darkStreet ? '#1b232c' : '#ffffff'),
-                'icon-halo-width': painted ? 1.15 : 1.05,
-                'icon-halo-blur': painted ? 0.75 : 0.45,
+                'icon-opacity': ['coalesce', ['get', 'baseOpacity'], .92],
+                'icon-halo-color': painted ? '#fbf6ea' : (darkStreet ? '#1b232c' : '#ffffff'),
+                'icon-halo-width': painted ? 1.85 : 1.35,
+                'icon-halo-blur': 0.22,
             }
         });
 
@@ -510,17 +521,17 @@
                 'icon-ignore-placement': true,
                 'icon-size': [
                     'interpolate', ['linear'], ['zoom'],
-                    9, painted ? 0.56 : 0.52,
-                    14, painted ? 0.72 : 0.66,
-                    18, painted ? 0.86 : 0.80
+                    9, painted ? 0.68 : 0.62,
+                    14, painted ? 0.88 : 0.78,
+                    18, painted ? 1.08 : 0.96
                 ],
             },
             paint: {
                 'icon-color': ['get', 'color'],
-                'icon-opacity': ['coalesce', ['get', 'footOpacity'], 0.98],
-                'icon-halo-color': painted ? '#f5ebd6' : (darkStreet ? '#1b232c' : '#ffffff'),
-                'icon-halo-width': painted ? 1.55 : 1.35,
-                'icon-halo-blur': painted ? 0.55 : 0.30,
+                'icon-opacity': ['coalesce', ['get', 'footOpacity'], 0.99],
+                'icon-halo-color': painted ? '#fbf6ea' : (darkStreet ? '#1b232c' : '#ffffff'),
+                'icon-halo-width': painted ? 2.1 : 1.6,
+                'icon-halo-blur': 0.22,
             }
         });
 

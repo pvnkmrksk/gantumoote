@@ -142,10 +142,11 @@
         const day = new Date(start_day + "T12:00:00");
         byId("scope").textContent = "From " + day.toLocaleDateString(undefined, {dateStyle: "medium"});
         const follow = !selected || selected.id === reports.at(-1)?.id;
-        reports = history.map(report => ({
+        const rawReports = history.map(report => ({
             ...report, time: Date.parse(report.timestamp),
             id: [report.timestamp, report.latitude, report.longitude, report.accuracy_m].join("|")
-        }));
+        })).sort((a, b) => a.time - b.time);
+        reports = trajectory.filterSpeedOutliers(rawReports, 150);
         selected = (follow ? null : reports.find(report => report.id === selected?.id)) || reports.at(-1);
         notice("");
         details();
@@ -163,16 +164,16 @@
         const expr = ["match", ["get", "stepMod"], -1, 0.94];
         for (let m = 0; m < 18; m++) {
             const behind = (stepPhase - m + 18) % 18;
-            const mult = behind < 0.85 ? (0.45 + 0.95 * (behind / 0.85))
-                : behind <= 6.6 ? (1.40 - 0.48 * ((behind - 0.85) / 5.75))
-                : behind <= 11.2 ? (0.92 - 0.62 * ((behind - 6.6) / 4.6))
-                : 0.30;
+            const mult = behind < 0.85 ? (0.82 + 0.42 * (behind / 0.85))
+                : behind <= 6.6 ? (1.24 - 0.22 * ((behind - 0.85) / 5.75))
+                : behind <= 11.2 ? (1.02 - 0.22 * ((behind - 6.6) / 4.6))
+                : 0.80;
             expr.push(m, Number(mult.toFixed(3)));
         }
-        expr.push(0.75);
+        expr.push(0.90);
         map.setPaintProperty("walk-footprints", "icon-opacity", [
-            "min", 0.99,
-            ["max", 0.13, ["*", ["coalesce", ["get", "baseOpacity"], .86], expr]]
+            "min", 1.0,
+            ["max", 0.70, ["*", ["coalesce", ["get", "baseOpacity"], .90], expr]]
         ]);
     }, 95);
 })();

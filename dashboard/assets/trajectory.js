@@ -121,6 +121,53 @@
         return (Math.atan2(x, y) / RAD + 360) % 360;
     }
 
+    function plausibleTransition(a, b, maxMps) {
+        const dtSec = Math.max(12, Math.abs(b.time - a.time) / 1000);
+        const slack = Math.min(350, Math.max(90, (a.accuracy_m || 30) + (b.accuracy_m || 30)));
+        const effDist = Math.max(0, distanceMeters(a, b) - slack);
+        return (effDist / dtSec) <= maxMps;
+    }
+
+    // Reject impossible finder-location teleport spikes (e.g. > 150 km/h) while handling bad initial anchors
+    // and legitimate multi-point chapters after long transit gaps. Never mutates input reports.
+    function filterSpeedOutliers(reports, maxKmh = 150) {
+        if (!Number.isFinite(maxKmh) || maxKmh <= 0 || reports.length <= 1) return reports.slice();
+        const maxMps = maxKmh / 3.6;
+        const kept = [reports[0]];
+
+        for (let i = 1; i < reports.length; i++) {
+            const candidate = reports[i];
+            const last = kept.at(-1);
+            if (plausibleTransition(last, candidate, maxMps)) {
+                kept.push(candidate);
+                continue;
+            }
+
+            // Look ahead up to 5 sightings to distinguish a transient spike from a bad initial anchor or post-flight chapter.
+            const lookEnd = Math.min(reports.length - 1, i + 5);
+            let lastSupport = 0;
+            let candSupport = 0;
+            let prevCand = candidate;
+            for (let j = i + 1; j <= lookEnd; j++) {
+                if (plausibleTransition(last, reports[j], maxMps)) lastSupport++;
+                if (plausibleTransition(prevCand, reports[j], maxMps)) {
+                    candSupport++;
+                    prevCand = reports[j];
+                }
+            }
+
+            if (kept.length === 1 && lastSupport === 0 && candSupport >= 1) {
+                // First point itself was an isolated teleport outlier; replace it with the real trajectory start.
+                kept[0] = candidate;
+            } else if (lastSupport === 0 && candSupport >= 2 && (candidate.time - last.time) >= 15 * 60000) {
+                // Legitimate new chapter after >= 15 min offline transit (e.g. flight) with consistent destination fixes.
+                kept.push(candidate);
+            }
+            // Otherwise candidate is an impossible-speed spike; skip it and keep `last` as anchor.
+        }
+        return kept;
+    }
+
     // Centripetal Catmull-Rom (alpha=0.5) evaluation on leg [pts[idx], pts[idx+1]] with optional Watercolor wave.
     // Guarantees exact pass-through at sightings and zero cusps/overshoots across uneven leg lengths.
     function evalCatmullLeg(pts, idx, u, wavy = false) {
@@ -286,8 +333,8 @@
                     properties.progress = Number(p.toFixed(4));
                     properties.t0 = line[i - 1].time - first;
                     properties.t1 = line[i].time - first;
-                    properties.weight = Number((1.7 + 1.5 * Math.pow(p, 0.85)).toFixed(2));
-                    properties.baseOpacity = Number((0.30 + 0.62 * Math.pow(p, 0.78)).toFixed(3));
+                    properties.weight = Number((2.8 + 1.6 * Math.pow(p, 0.80)).toFixed(2));
+                    properties.baseOpacity = Number((0.76 + 0.22 * Math.pow(p, 0.72)).toFixed(3));
                 }
                 features.push({
                     type: 'Feature',
@@ -302,11 +349,11 @@
         return features;
     }
 
-    // Tight Marauder stride (~12.5 screen pixels per step) so Left/Right footprints form a continuous walking trail.
+    // Clear Marauder stride (~16 screen pixels per step) so larger, high-contrast Left/Right boots read cleanly.
     function strideForZoom(zoom = 15, latitude = 47) {
         const cosLat = Math.max(0.2, Math.cos(Math.abs(latitude) * RAD));
         const metersPerPx = 40075016.686 * cosLat / (512 * Math.pow(2, clamp(zoom, 1, 20)));
-        return clamp(metersPerPx * 12.5, 2.4, 45000);
+        return clamp(metersPerPx * 16.0, 2.8, 45000);
     }
 
     // Generate alternating Left/Right Marauder footsteps along curved paths and resting two-foot stances at dwells.
@@ -345,7 +392,7 @@
                     bearing: Number((((bearing % 360) + 360) % 360).toFixed(1)),
                     color: color(p, pal),
                     progress: Number(p.toFixed(4)),
-                    baseOpacity: Number((0.36 + 0.62 * Math.pow(p, 0.70)).toFixed(3)),
+                    baseOpacity: Number((0.76 + 0.24 * Math.pow(p, 0.68)).toFixed(3)),
                     t: time - first,
                     time,
                     stepIndex: idx,
@@ -605,7 +652,7 @@
 
     const api = {
         palettes, color, progress, visualProgress, median, segments, smooth,
-        distanceMeters, bearingDegrees, routeFeatures, strideForZoom,
+        distanceMeters, bearingDegrees, filterSpeedOutliers, routeFeatures, strideForZoom,
         footprintFeatures, buildPlaybackSchedule, scheduleCursorForIndex,
         playbackAtCursor, walkerAtTime, shortSpan,
     };

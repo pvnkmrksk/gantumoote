@@ -11,7 +11,7 @@
 
     const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
     const defaults = {
-        window: 'all', from: '', to: '', accuracy: 'all', gap: 30,
+        window: 'all', from: '', to: '', accuracy: 'all', maxSpeed: '150', gap: 30,
         theme: 'light', mode: mapView.saved(), smooth: false, median: 5,
         steps: true, points: true, route: true, circle: true,
         follow: true, trails: false, loop: false, lo: 0, hi: 1000, speed: 1, at: ''
@@ -44,7 +44,7 @@
     }
 
     let state = {...defaults};
-    for (const k of ['window', 'from', 'to', 'accuracy', 'at', 'mode']) {
+    for (const k of ['window', 'from', 'to', 'accuracy', 'maxSpeed', 'at', 'mode']) {
         if (source[k] !== undefined) state[k] = String(source[k]);
     }
     // Street mode uses the clean light Positron map unless #theme=dark is explicitly requested in the URL.
@@ -57,6 +57,7 @@
     }
     if (!['15', '60', '180', 'today', '10080', 'all', 'custom'].includes(state.window)) state.window = 'all';
     if (!['all', '50', '100', '250', '1000'].includes(state.accuracy)) state.accuracy = 'all';
+    if (!['all', '50', '100', '150', '300'].includes(state.maxSpeed)) state.maxSpeed = '150';
     if (!['dark', 'light'].includes(state.theme)) state.theme = 'light';
     if (!mapView.modes.includes(state.mode)) state.mode = mapView.saved();
     if (![3, 5, 7].includes(state.median)) state.median = 5;
@@ -807,12 +808,12 @@
             return;
         }
         const z = map.getZoom();
-        const key = `${archive.device_id}|${version}|${visible.length}|${visible[0]?.id}|${visible.at(-1)?.id}|${state.gap}|${state.smooth}|${state.median}|${palette()}|${mapMode}|${state.trails}|${Math.round(z * 2)}`;
+        const key = `${archive.device_id}|${version}|${visible.length}|${visible[0]?.id}|${visible.at(-1)?.id}|${state.maxSpeed}|${state.gap}|${state.smooth}|${state.median}|${palette()}|${mapMode}|${state.trails}|${Math.round(z * 2)}`;
         if (!force && key === lastFootprintKey) return;
         lastFootprintKey = key;
         lastFootprintZoom = z;
         const groups = groupSightings();
-        const perGroupMax = overview ? Math.max(80, Math.floor(750 / Math.max(1, groups.length))) : 750;
+        const perGroupMax = overview ? Math.max(100, Math.floor(1400 / Math.max(1, groups.length))) : 1400;
         const stepOptions = {
             zoom: z,
             gap: state.gap,
@@ -829,19 +830,19 @@
     }
 
     function azkabanWakeMatch(headPhase) {
-        // 18-step Azkaban wet-ink wake: fresh step blooms onto parchment, 6-step walking train holds dark ink,
-        // trailing tail evaporates smoothly into faint weathered sepia memory.
-        const expr = ['match', ['get', 'stepMod'], -1, 0.94];
+        // High-visibility Azkaban stride wave: baseline trail stays crisp & bold (>= 0.78) so older paths never turn faint,
+        // while the rolling 7-step walking train blooms up to 1.0 full wet ink.
+        const expr = ['match', ['get', 'stepMod'], -1, 0.96];
         for (let m = 0; m < 18; m++) {
             const behind = (headPhase - m + 18) % 18;
             let mult;
-            if (behind < 0.85) mult = 0.45 + 0.95 * (behind / 0.85);
-            else if (behind <= 6.6) mult = 1.40 - 0.48 * ((behind - 0.85) / 5.75);
-            else if (behind <= 11.2) mult = 0.92 - 0.62 * ((behind - 6.6) / 4.6);
-            else mult = 0.30;
+            if (behind < 0.85) mult = 0.82 + 0.42 * (behind / 0.85);
+            else if (behind <= 6.6) mult = 1.24 - 0.22 * ((behind - 0.85) / 5.75);
+            else if (behind <= 11.2) mult = 1.02 - 0.22 * ((behind - 6.6) / 4.6);
+            else mult = 0.80;
             expr.push(m, Number(mult.toFixed(3)));
         }
-        expr.push(0.75);
+        expr.push(0.90);
         return expr;
     }
 
@@ -850,33 +851,36 @@
         if (!mapReady || !map.getLayer('walk-footprints')) return;
         const painted = mapMode === 'watercolor';
         const baseRouteOpacity = painted && state.steps
-            ? ['*', ['coalesce', ['get', 'baseOpacity'], .70], .54]
-            : ['coalesce', ['get', 'baseOpacity'], .88];
+            ? ['*', ['coalesce', ['get', 'baseOpacity'], .88], .88]
+            : ['coalesce', ['get', 'baseOpacity'], .94];
 
         if (revealTime === null || !visible.length) {
             if (painted && !reducedMotion.matches && state.steps && visible.length >= 2) {
                 map.setPaintProperty('walk-footprints', 'icon-opacity', [
-                    'min', 0.99,
-                    ['max', 0.13, [
+                    'min', 1.0,
+                    ['max', 0.70, [
                         '*',
-                        ['coalesce', ['get', 'baseOpacity'], .86],
+                        ['coalesce', ['get', 'baseOpacity'], .90],
                         azkabanWakeMatch(idleStepPhase)
                     ]]
                 ]);
             } else {
-                map.setPaintProperty('walk-footprints', 'icon-opacity', ['coalesce', ['get', 'baseOpacity'], .88]);
+                map.setPaintProperty('walk-footprints', 'icon-opacity', ['coalesce', ['get', 'baseOpacity'], .92]);
             }
-            map.setPaintProperty('walk-footprints', 'icon-halo-width', painted ? 1.15 : 1.05);
+            map.setPaintProperty('walk-footprints', 'icon-halo-width', painted ? 1.85 : 1.35);
             map.setPaintProperty('walk-route-line', 'line-opacity', baseRouteOpacity);
+            if (map.getLayer('walk-route-casing')) {
+                map.setPaintProperty('walk-route-casing', 'line-opacity', painted ? 0.72 : 0.88);
+            }
             if (map.getLayer('walk-route-arrows')) {
-                map.setPaintProperty('walk-route-arrows', 'icon-opacity', painted ? 0.42 : 0.62);
+                map.setPaintProperty('walk-route-arrows', 'icon-opacity', painted ? 0.78 : 0.85);
             }
             if (map.getLayer('walk-route-wash')) {
-                map.setPaintProperty('walk-route-wash', 'line-opacity', ['*', ['coalesce', ['get', 'baseOpacity'], .7], .16]);
+                map.setPaintProperty('walk-route-wash', 'line-opacity', 0.20);
             }
-            map.setPaintProperty('walk-dots', 'circle-opacity', painted ? (state.steps ? .14 : .78) : .96);
+            map.setPaintProperty('walk-dots', 'circle-opacity', painted ? (state.steps ? .28 : .90) : .98);
             if (map.getLayer('walk-point-wash')) {
-                map.setPaintProperty('walk-point-wash', 'circle-opacity', .18);
+                map.setPaintProperty('walk-point-wash', 'circle-opacity', .22);
             }
             return;
         }
@@ -890,36 +894,43 @@
         const delta = ['-', rel, ['get', 't']];
 
         map.setPaintProperty('walk-footprints', 'icon-opacity', [
-            'min', 0.99,
+            'min', 1.0,
             ['max', 0, [
                 '*',
                 ['interpolate', ['linear'], delta,
                     -1, 0,
                     0, 0,
-                    fadeIn, 1.48,
-                    wake, 1.18,
-                    evaporate, 0.46
+                    fadeIn, 1.35,
+                    wake, 1.15,
+                    evaporate, 0.92
                 ],
-                ['coalesce', ['get', 'baseOpacity'], .84]
+                ['coalesce', ['get', 'baseOpacity'], .90]
             ]]
         ]);
         map.setPaintProperty('walk-footprints', 'icon-halo-width', [
             'interpolate', ['linear'], delta,
             -1, 0,
-            0, 1.85,
-            wake, 1.25,
-            evaporate, painted ? 1.05 : 1.0
+            0, 2.2,
+            wake, 1.95,
+            evaporate, painted ? 1.75 : 1.35
         ]);
         map.setPaintProperty('walk-route-line', 'line-opacity', [
             'case',
-            ['<=', ['get', 't1'], rel], painted ? .62 : .68,
-            ['<=', ['get', 't0'], rel], painted ? .44 : .50,
-            0.06
+            ['<=', ['get', 't1'], rel], painted ? .86 : .94,
+            ['<=', ['get', 't0'], rel], painted ? .65 : .74,
+            0.14
         ]);
+        if (map.getLayer('walk-route-casing')) {
+            map.setPaintProperty('walk-route-casing', 'line-opacity', [
+                'case',
+                ['<=', ['get', 't1'], rel], painted ? 0.72 : 0.88,
+                0.16
+            ]);
+        }
         if (map.getLayer('walk-route-arrows')) {
             map.setPaintProperty('walk-route-arrows', 'icon-opacity', [
                 'case',
-                ['<=', ['get', 't1'], rel], painted ? 0.56 : 0.62,
+                ['<=', ['get', 't1'], rel], painted ? 0.80 : 0.86,
                 0.0
             ]);
         }
@@ -1048,6 +1059,9 @@
         if (map.getLayer('walk-footprints')) {
             map.setLayoutProperty('walk-footprints', 'visibility', painted && state.steps && showHistory ? 'visible' : 'none');
         }
+        if (map.getLayer('walk-route-casing')) {
+            map.setLayoutProperty('walk-route-casing', 'visibility', state.route && showHistory ? 'visible' : 'none');
+        }
         if (map.getLayer('walk-route-arrows')) {
             map.setLayoutProperty('walk-route-arrows', 'visibility', state.route && showHistory ? 'visible' : 'none');
         }
@@ -1150,7 +1164,7 @@
         $('fit').setAttribute('aria-label', $('fit').title);
         $('overviewTrails').checked = state.trails;
 
-        for (const k of ['accuracy', 'gap', 'speed', 'median']) $(k).value = String(state[k]);
+        for (const k of ['accuracy', 'maxSpeed', 'gap', 'speed', 'median']) $(k).value = String(state[k]);
         for (const [id, key] of [
             ['footsteps', 'steps'], ['route', 'route'], ['uncertainty', 'circle'],
             ['smooth', 'smooth'], ['points', 'points']
@@ -1212,7 +1226,7 @@
         $('emptyDescription').textContent = hasSightings
             ? 'Expand the time window or adjust the accuracy filter.'
             : hasDevice ? 'Sightings appear here after the network reports this tag.' : 'Add an OpenHaystack tag or connect Hubble.';
-        $('emptyAll').hidden = !hasSightings || (state.window === 'all' && state.lo === 0 && state.hi === 1000 && state.accuracy === 'all');
+        $('emptyAll').hidden = !hasSightings || (state.window === 'all' && state.lo === 0 && state.hi === 1000 && state.accuracy === 'all' && state.maxSpeed === 'all');
         $('emptySetup').hidden = hasDevice;
         $('fit').disabled = !visible.length;
         $('latest').disabled = !hasSightings;
@@ -1224,10 +1238,26 @@
         return trackerLoadState === 'loading' ? 'Loading sightings…' : 'Sightings unavailable';
     }
 
+    function applyOutlierFilter(items) {
+        if (state.maxSpeed === 'all' || items.length <= 1) return items;
+        const limit = Number(state.maxSpeed);
+        if (!inOverview()) return T.filterSpeedOutliers(items, limit);
+        const byDevice = new Map();
+        for (const r of items) {
+            if (!byDevice.has(r.device_id)) byDevice.set(r.device_id, []);
+            byDevice.get(r.device_id).push(r);
+        }
+        const merged = [];
+        for (const group of byDevice.values()) merged.push(...T.filterSpeedOutliers(group, limit));
+        return merged.sort((a, b) => a.time - b.time);
+    }
+
     function render({refit = false, newData = false, keepPage = false} = {}) {
         const b = bounds();
         const max = state.accuracy === 'all' ? Infinity : Number(state.accuracy);
-        visible = archive.reports.filter(r => r.time >= b.from && r.time <= b.to && r.accuracy_m <= max);
+        const windowed = archive.reports.filter(r => r.time >= b.from && r.time <= b.to && r.accuracy_m <= max);
+        visible = applyOutlierFilter(windowed);
+        const outliersHidden = windowed.length - visible.length;
 
         if (visible.length < 2 && player) stopPlay(true);
         else if (player) playSchedule = currentSchedule();
@@ -1242,7 +1272,10 @@
 
         $('count').textContent = trackerLoadState ? '—' : visible.length;
         $('total').textContent = trackerLoadState ? '—' : archive.reports.length;
-        $('historyCount').textContent = trackerLoadState ? '' : visible.length + (visible.length === 1 ? ' reading' : ' readings');
+        const readingText = visible.length + (visible.length === 1 ? ' reading' : ' readings');
+        $('historyCount').textContent = trackerLoadState ? ''
+            : outliersHidden > 0 ? `${readingText} · ${outliersHidden} outlier${outliersHidden === 1 ? '' : 's'} hidden`
+            : readingText;
 
         updateEmptyState();
 
@@ -1677,10 +1710,10 @@
         render();
     };
 
-    for (const id of ['accuracy', 'gap']) {
+    for (const id of ['accuracy', 'maxSpeed', 'gap']) {
         $(id).onchange = () => {
             state[id] = id === 'gap' ? Number($(id).value) : $(id).value;
-            render({keepPage: true});
+            render({refit: id === 'maxSpeed', keepPage: id !== 'maxSpeed'});
         };
     }
     $('route').onchange = () => { state.route = $('route').checked; drawMap(); save(); };
