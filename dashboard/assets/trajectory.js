@@ -179,11 +179,12 @@
         let cx = (t2 - t) / d12 * b1x + (t - t1) / d12 * b2x;
         let cy = (t2 - t) / d12 * b1y + (t - t1) / d12 * b2y;
 
-        if (wavy && chord >= 10) {
-            const amp = Math.min(18, chord * 0.095);
-            const dir = Math.sin(p1.longitude * 94 + p1.latitude * 52) < 0 ? -1 : 1;
+        if (wavy && chord >= 8) {
+            const amp = Math.min(24, chord * 0.13);
+            const seed = p1.longitude * 94 + p1.latitude * 52;
+            const dir = Math.sin(seed) < 0 ? -1 : 1;
             const wave = dir * amp * Math.sin(Math.PI * u) *
-                (0.76 * Math.sin(2.6 * Math.PI * u) + 0.24 * Math.sin(4.3 * Math.PI * u));
+                (0.70 * Math.sin(2.4 * Math.PI * u + 0.35 * Math.cos(seed)) + 0.30 * Math.sin(4.6 * Math.PI * u));
             cx -= (y2 / chord) * wave;
             cy += (x2 / chord) * wave;
         }
@@ -239,18 +240,42 @@
         return poly;
     }
 
+    function expandLinearPolyline(nodes, maxSubSteps = 6) {
+        if (nodes.length <= 1 || maxSubSteps <= 1) return nodes;
+        const poly = [nodes[0]];
+        for (let k = 0; k < nodes.length - 1; k++) {
+            const from = nodes[k], to = nodes[k + 1];
+            const dist = distanceMeters(from, to);
+            const steps = dist < 12 ? 1 : clamp(Math.ceil(dist / 60), 2, maxSubSteps);
+            for (let s = 1; s <= steps; s++) {
+                const u = s / steps;
+                poly.push({
+                    id: u < 0.5 ? from.id : to.id,
+                    longitude: from.longitude + wrappedDelta(from.longitude, to.longitude) * u,
+                    latitude: lerp(from.latitude, to.latitude, u),
+                    time: lerp(from.time, to.time, u),
+                });
+            }
+        }
+        return poly;
+    }
+
     function routeFeatures(reports, options = {}) {
         const features = [];
         const first = options.first ?? reports[0]?.time ?? 0;
         const last = options.last ?? reports.at(-1)?.time ?? 0;
         const useRecency = Boolean(options.recency);
         const curved = Boolean(options.curve);
+        const linearSub = Boolean(options.subdivide);
         const wavy = Boolean(options.wavy);
         const maxSubSteps = reports.length > 600 ? 2 : reports.length > 250 ? 4 : 8;
 
         for (const raw of segments(reports, options.gap || 30)) {
             const base = options.smooth ? smooth(raw, options.median || 5) : raw;
-            const line = curved && base.length >= 2 ? expandCurvedPolyline(base, wavy, maxSubSteps) : base;
+            const line = base.length < 2 ? base
+                : curved ? expandCurvedPolyline(base, wavy, maxSubSteps)
+                : linearSub ? expandLinearPolyline(base, Math.min(6, maxSubSteps))
+                : base;
             for (let i = 1; i < line.length; i++) {
                 const p = useRecency ? visualProgress(line[i].time, first, last) : progress(line[i].time, first, last);
                 const properties = {
@@ -325,6 +350,7 @@
                     time,
                     stepIndex: idx,
                     stepPhase: extra.stance ? -1 : idx % 8,
+                    stepMod: extra.stance ? -1 : idx % 18,
                     id: sightingId || '',
                     ...extra,
                 },
@@ -543,9 +569,9 @@
         const dt = b.time - a.time;
         if (dt > gapMs) {
             const u = dt > 0 ? (worldTime - a.time) / dt : 0;
-            const pick = u > 0.88 ? b : a;
-            const rawPick = u > 0.88 ? reports[lo + 1] : reports[lo];
-            const heading = lo + 2 < pts.length && u > 0.88
+            const pick = u > 0.96 ? b : a;
+            const rawPick = u > 0.96 ? reports[lo + 1] : reports[lo];
+            const heading = lo + 2 < pts.length && u > 0.96
                 ? bearingDegrees(b, pts[lo + 2])
                 : (lo > 0 ? bearingDegrees(pts[lo - 1], a) : bearingDegrees(a, b));
             return {
@@ -555,6 +581,17 @@
         }
         const u = dt > 0 ? clamp((worldTime - a.time) / dt, 0, 1) : 1;
         const dist = distanceMeters(a, b);
+        if (options.curve === false && !options.wavy) {
+            const heading = dist > 0.5 ? bearingDegrees(a, b) : (lo > 0 ? bearingDegrees(pts[lo - 1], a) : 18);
+            return {
+                longitude: a.longitude + wrappedDelta(a.longitude, b.longitude) * u,
+                latitude: lerp(a.latitude, b.latitude, u),
+                bearing: heading,
+                time: worldTime,
+                sighting: u < 0.5 ? reports[lo] : reports[lo + 1],
+                resting: dist < 12,
+            };
+        }
         const sample = catmullLegSample(pts, lo, u, Boolean(options.wavy));
         return {
             longitude: sample.longitude,

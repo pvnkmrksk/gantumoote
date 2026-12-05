@@ -9,8 +9,10 @@ button,input,select { font:inherit }
 button { cursor:pointer; padding:.5rem .7rem; border:1px solid #bac1be; border-radius:8px; color:inherit; background:#fff }
 button:disabled { opacity:.55; cursor:default }
 button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible { outline:3px solid #668b9b; outline-offset:2px }
-.shared-view { background:#f1eddf; height:100vh; height:100dvh; display:grid; grid-template-rows:auto auto minmax(0,1fr) auto }
-.shared-view[data-mode="street"] { background:#f5f7f8 }
+.shared-view { background:#f3ead7; color:#261913; height:100vh; height:100dvh; display:grid; grid-template-rows:auto auto minmax(0,1fr) auto }
+.shared-view[data-mode="watercolor"] h1, .shared-view[data-mode="watercolor"] .observation strong { font-family:"Palatino Linotype",Palatino,"Book Antiqua",Baskerville,Georgia,serif }
+.shared-view[data-mode="watercolor"] #map::after { content:""; position:absolute; inset:0; pointer-events:none; z-index:2; background:radial-gradient(ellipse at 50% 50%, transparent 45%, #4a2e1640 100%) }
+.shared-view[data-mode="street"] { background:#f5f7f8; color:#1d2b38 }
 .shared-view header,.shared-view .observation { padding:.65rem clamp(.65rem,3vw,1.25rem) }
 .shared-view header { display:flex; align-items:center; justify-content:space-between; gap:.5rem; flex-wrap:wrap }
 .map-modes { display:flex; gap:.2rem }

@@ -37,10 +37,13 @@
     function drawFootprints() {
         if (!map.getSource("walk-steps")) return;
         const painted = mode === "watercolor";
-        const palette = painted ? "watercolor" : "streetLight";
+        if (!painted) {
+            map.getSource("walk-steps").setData(collection([]));
+            return;
+        }
         lastZoom = map.getZoom();
         const steps = reports.length ? trajectory.footprintFeatures(reports, {
-            zoom: lastZoom, gap, palette, wavy: painted,
+            zoom: lastZoom, gap, palette: "watercolor", wavy: true,
             first: reports[0].time, last: reports.at(-1).time,
         }) : [];
         map.getSource("walk-steps").setData(collection(steps));
@@ -52,7 +55,9 @@
         const first = reports[0]?.time ?? 0, last = reports.at(-1)?.time ?? 0;
         const paint = r => trajectory.color(trajectory.visualProgress(r.time, first, last), palette);
         const marks = mapView.trailMarks(reports, gap);
-        const route = trajectory.routeFeatures(reports, {gap, palette, recency: true, curve: true, wavy: painted, first, last});
+        const route = trajectory.routeFeatures(reports, {
+            gap, palette, recency: true, curve: painted, subdivide: !painted, wavy: painted, first, last,
+        });
         map.getSource("walk-points").setData(collection(reports.map(report =>
             point(report, {id: report.id, color: paint(report), ...marks.get(report.id)}))));
         map.getSource("walk-route").setData(collection(route));
@@ -61,17 +66,20 @@
         map.getSource("walk-latest").setData(collection(reports.length ?
             [point(reports.at(-1), {color: paint(reports.at(-1))})] : []));
         if (map.getSource("walk-walker")) {
-            const lastReport = reports.at(-1);
+            const lastReport = painted ? reports.at(-1) : null;
             const heading = reports.length > 1 ? trajectory.bearingDegrees(reports.at(-2), lastReport) : 18;
             map.getSource("walk-walker").setData(collection(lastReport ? [point(lastReport, {
                 icon: "walk-step-stance", bearing: Number(heading.toFixed(1)),
-                color: paint(lastReport), footOpacity: 0.96,
+                color: trajectory.color(1, "watercolor"), footOpacity: 0.96,
             })] : []));
         }
+        if (map.getLayer("walk-academic-head")) {
+            map.setLayoutProperty("walk-academic-head", "visibility", !painted ? "visible" : "none");
+        }
         const isSelected = ["==", ["get", "id"], selected?.id || ""];
-        map.setPaintProperty("walk-dots", "circle-opacity", painted ? .20 : .82);
-        map.setPaintProperty("walk-dots", "circle-stroke-opacity", painted ? .25 : .90);
-        map.setPaintProperty("walk-dots", "circle-radius", ["case", isSelected, 6.5, 3]);
+        map.setPaintProperty("walk-dots", "circle-opacity", painted ? .16 : .95);
+        map.setPaintProperty("walk-dots", "circle-stroke-opacity", painted ? .22 : .96);
+        map.setPaintProperty("walk-dots", "circle-radius", ["case", isSelected, painted ? 6.2 : 7.0, painted ? 2.6 : 4.5]);
         if (painted && map.getLayer("walk-waypoint")) {
             map.setFilter("walk-waypoint", isSelected);
         }
@@ -150,16 +158,21 @@
     update();
     setInterval(update, 60000);
     setInterval(() => {
-        if (document.hidden || reducedMotion.matches || reports.length < 2 || !map.getLayer("walk-footprints")) return;
-        stepPhase = (stepPhase + 1) % 8;
-        const p0 = stepPhase, p1 = (stepPhase + 7) % 8, p2 = (stepPhase + 6) % 8;
+        if (document.hidden || reducedMotion.matches || mode !== "watercolor" || reports.length < 2 || !map.getLayer("walk-footprints")) return;
+        stepPhase = (stepPhase + 0.36) % 18;
+        const expr = ["match", ["get", "stepMod"], -1, 0.94];
+        for (let m = 0; m < 18; m++) {
+            const behind = (stepPhase - m + 18) % 18;
+            const mult = behind < 0.85 ? (0.45 + 0.95 * (behind / 0.85))
+                : behind <= 6.6 ? (1.40 - 0.48 * ((behind - 0.85) / 5.75))
+                : behind <= 11.2 ? (0.92 - 0.62 * ((behind - 6.6) / 4.6))
+                : 0.30;
+            expr.push(m, Number(mult.toFixed(3)));
+        }
+        expr.push(0.75);
         map.setPaintProperty("walk-footprints", "icon-opacity", [
             "min", 0.99,
-            ["max", 0.16, [
-                "*",
-                ["coalesce", ["get", "baseOpacity"], .88],
-                ["match", ["get", "stepPhase"], p0, 1.32, p1, 1.12, p2, 0.94, -1, 1.0, 0.58]
-            ]]
+            ["max", 0.13, ["*", ["coalesce", ["get", "baseOpacity"], .86], expr]]
         ]);
-    }, 230);
+    }, 95);
 })();

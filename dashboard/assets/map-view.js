@@ -47,20 +47,26 @@
     }
 
     function addPalettes(palettes) {
-        for (const [name, stops] of Object.entries({
-            // Sun-faded sepia-rose -> dusty carmine -> Marauder plum-burgundy -> fresh iron-gall ink
-            watercolor: [[190, 146, 134], [164, 92, 108], [112, 58, 98], [46, 40, 74]],
-            streetLight: [[132, 158, 176], [61, 110, 138], [20, 58, 88]],
-            streetDark: [[104, 134, 162], [116, 180, 214], [218, 240, 252]],
-        })) {
-            palettes[name] = Array.from({length: 256}, (_, i) => {
-                const n = i / 255 * (stops.length - 1);
-                const segment = Math.min(stops.length - 2, Math.floor(n));
-                const channels = stops[segment].map((v, k) =>
-                    Math.round(v + (stops[segment + 1][k] - v) * (n - segment)));
-                return "#" + channels.map(v => v.toString(16).padStart(2, "0")).join("");
-            });
+        // Academic scientific colormaps derived directly from perceptually-uniform D3 Magma:
+        // streetLight trims the palest 9% cream tip of magma_r so oldest points stay legible on white Positron tiles.
+        if (palettes.magma_r && palettes.magma) {
+            palettes.streetLight = Array.from({length: 256}, (_, i) =>
+                palettes.magma_r[Math.min(255, Math.round(22 + (i / 255) * 233))]
+            );
+            palettes.streetDark = Array.from({length: 256}, (_, i) =>
+                palettes.magma[Math.min(255, Math.round(26 + (i / 255) * 229))]
+            );
         }
+        // Prisoner of Azkaban Marauder's Map iron-gall ink:
+        // sun-faded tea-stain bistre -> oxidized burnt sienna -> dried Venetian oxblood -> wet lampblack iron-gall
+        const azkabanStops = [[182, 145, 108], [142, 82, 54], [94, 34, 26], [28, 17, 13]];
+        palettes.watercolor = Array.from({length: 256}, (_, i) => {
+            const n = i / 255 * (azkabanStops.length - 1);
+            const segment = Math.min(azkabanStops.length - 2, Math.floor(n));
+            const channels = azkabanStops[segment].map((v, k) =>
+                Math.round(v + (azkabanStops[segment + 1][k] - v) * (n - segment)));
+            return "#" + channels.map(v => v.toString(16).padStart(2, "0")).join("");
+        });
     }
 
     const radians = Math.PI / 180;
@@ -207,25 +213,25 @@
     }
 
     function drawShoeprint(ctx) {
-        // Tapered Marauder forefoot sole (forward = -Y) + crisp arch separation + compact squared boot heel (+Y)
-        // so heel-to-toe direction is unmistakable even at small zoom scales.
+        // Azkaban end-credits leather boot print: fuller asymmetric ball, pointed-round toe (-Y),
+        // distinct waist cut + D-shaped stacked heel (+Y), and subtle organic ink-bleed dots.
         ctx.beginPath();
-        ctx.moveTo(0.4, -24.8);
-        ctx.bezierCurveTo(-5.4, -24.6, -9.8, -17.5, -9.6, -9.8);
-        ctx.bezierCurveTo(-9.4, -3.8, -7.2, 0.2, -6.2, 2.0);
-        ctx.quadraticCurveTo(-0.3, 0.9, 5.5, 0.7);
-        ctx.bezierCurveTo(5.1, -2.5, 9.3, -6.0, 9.3, -11.4);
-        ctx.bezierCurveTo(9.3, -18.2, 5.2, -24.8, 0.4, -24.8);
+        ctx.moveTo(0.5, -25.4);
+        ctx.bezierCurveTo(-5.2, -25.2, -10.0, -17.8, -9.8, -9.8);
+        ctx.bezierCurveTo(-9.5, -3.6, -7.0, 0.4, -5.9, 2.2);
+        ctx.quadraticCurveTo(-0.2, 0.8, 5.6, 0.6);
+        ctx.bezierCurveTo(5.2, -2.6, 9.5, -6.2, 9.5, -11.6);
+        ctx.bezierCurveTo(9.5, -18.5, 5.3, -25.4, 0.5, -25.4);
         ctx.closePath();
         ctx.fill();
 
-        // Separated boot heel block across a bold 7.5px arch gap.
+        // Stacked leather heel with curved breast across a crisp 7.5px arch gap.
         ctx.beginPath();
-        ctx.moveTo(-5.8, 8.6);
-        ctx.quadraticCurveTo(-0.2, 9.8, 5.4, 8.3);
-        ctx.bezierCurveTo(5.8, 12.6, 5.9, 17.2, 5.1, 20.0);
-        ctx.bezierCurveTo(3.9, 23.2, -4.1, 23.3, -5.4, 20.0);
-        ctx.bezierCurveTo(-6.1, 17.3, -6.0, 12.8, -5.8, 8.6);
+        ctx.moveTo(-5.8, 8.8);
+        ctx.quadraticCurveTo(-0.1, 10.2, 5.5, 8.5);
+        ctx.bezierCurveTo(5.9, 12.8, 6.0, 17.4, 5.1, 20.3);
+        ctx.bezierCurveTo(3.9, 23.6, -4.2, 23.7, -5.5, 20.3);
+        ctx.bezierCurveTo(-6.2, 17.5, -6.1, 13.0, -5.8, 8.8);
         ctx.closePath();
         ctx.fill();
     }
@@ -286,15 +292,15 @@
         cachedFootSDF = {
             "walk-step-left": buildSDF((ctx, c) => {
                 ctx.save();
-                ctx.translate(c - 9.0, c);
-                ctx.rotate(-5 * radians);
+                ctx.translate(c - 10.2, c);
+                ctx.rotate(-7 * radians);
                 drawShoeprint(ctx);
                 ctx.restore();
             }),
             "walk-step-right": buildSDF((ctx, c) => {
                 ctx.save();
-                ctx.translate(c + 9.0, c);
-                ctx.rotate(5 * radians);
+                ctx.translate(c + 10.2, c);
+                ctx.rotate(7 * radians);
                 ctx.scale(-1, 1);
                 drawShoeprint(ctx);
                 ctx.restore();
@@ -452,9 +458,9 @@
             paint: {
                 'icon-color': ['get', 'color'],
                 'icon-opacity': ['coalesce', ['get', 'baseOpacity'], .88],
-                'icon-halo-color': painted ? '#fbf5e9' : (darkStreet ? '#1b232c' : '#ffffff'),
-                'icon-halo-width': painted ? 0.95 : 1.05,
-                'icon-halo-blur': 0.55,
+                'icon-halo-color': painted ? '#f5ebd6' : (darkStreet ? '#1b232c' : '#ffffff'),
+                'icon-halo-width': painted ? 1.15 : 1.05,
+                'icon-halo-blur': painted ? 0.75 : 0.45,
             }
         });
 
@@ -512,9 +518,21 @@
             paint: {
                 'icon-color': ['get', 'color'],
                 'icon-opacity': ['coalesce', ['get', 'footOpacity'], 0.98],
-                'icon-halo-color': painted ? '#fbf5e9' : (darkStreet ? '#1b232c' : '#ffffff'),
-                'icon-halo-width': 1.45,
-                'icon-halo-blur': 0.35,
+                'icon-halo-color': painted ? '#f5ebd6' : (darkStreet ? '#1b232c' : '#ffffff'),
+                'icon-halo-width': painted ? 1.55 : 1.35,
+                'icon-halo-blur': painted ? 0.55 : 0.30,
+            }
+        });
+
+        // Academic precision beacon for Street mode playback/latest position.
+        map.addLayer({
+            id: 'walk-academic-head', type: 'circle', source: 'walk-latest',
+            layout: {visibility: painted ? 'none' : 'visible'},
+            paint: {
+                'circle-radius': 5.8,
+                'circle-color': ['get', 'color'],
+                'circle-stroke-color': darkStreet ? '#141920' : '#ffffff',
+                'circle-stroke-width': 2.2,
             }
         });
     }
