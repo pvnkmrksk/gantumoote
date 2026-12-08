@@ -116,6 +116,34 @@ Persistent=true
 WantedBy=timers.target
 UNIT
 fi
+if [ -f dashboard/data/mirror.json ]; then
+    cat > "$units/gantumoote-mirror.service" <<UNIT
+[Unit]
+Description=Publish an encrypted read-only Gantumoote mirror to GitHub Pages
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=$user
+WorkingDirectory=$root
+ExecStart=$root/dashboard/.venv/bin/python -m dashboard.mirror
+UMask=0077
+UNIT
+    cat > "$units/gantumoote-mirror.timer" <<'UNIT'
+[Unit]
+Description=Periodic encrypted Gantumoote GitHub Pages mirror
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+UNIT
+fi
 sudo install -m 644 "$units/"* /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now gantumoote.service gantumoote-backup.timer
@@ -126,5 +154,8 @@ if [ -f "$units/gantumoote-tunnel.service" ]; then
 fi
 if [ -f "$units/gantumoote-cloud-backup.timer" ]; then
     sudo systemctl enable --now gantumoote-cloud-backup.timer
+fi
+if [ -f "$units/gantumoote-mirror.timer" ]; then
+    sudo systemctl enable --now gantumoote-mirror.timer
 fi
 echo 'Gantumoote is enabled at boot. Run dashboard/.venv/bin/python -m dashboard.check to verify.'

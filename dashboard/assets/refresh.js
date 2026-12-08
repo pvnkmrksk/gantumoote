@@ -99,7 +99,7 @@
     for (const button of buttons) button.addEventListener('click', () => refreshNow());
 
     const nav = performance.getEntriesByType('navigation')[0];
-    if (!afterSignIn && nav?.type === 'reload') {
+    if (!window.GANTU_MIRROR && !afterSignIn && nav?.type === 'reload') {
         document.addEventListener('DOMContentLoaded', () => refreshNow('reload'), {once: true});
     }
 

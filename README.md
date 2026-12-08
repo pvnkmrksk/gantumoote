@@ -273,6 +273,27 @@ dashboard/.venv/bin/python -m dashboard.setup_apple
 Fix the absolute paths in `cloudflared.yml` if the checkout moved, and start only one host. Each backup
 adds a few hundred KiB to the repository's history; squash it if it ever grows large.
 
+### Encrypted GitHub Pages mirror (optional)
+
+To keep historical sightings viewable even when the Pi is offline, the host can publish a read-only static
+mirror to a `gh-pages` branch. `dashboard.mirror` exports only display history (no tag private keys,
+Apple session, Hubble API tokens, or access code), gzips and pads it to 64 KiB blocks, and encrypts it
+with PBKDF2-HMAC-SHA256 (600,000 iterations) + AES-256-GCM using `dashboard/data/secrets/access-code.txt`.
+GitHub Pages holds only ciphertext (`snapshot.bin`) plus the static UI shell; decryption happens locally
+in the browser via Web Crypto. Each publish writes a single orphan commit and skips pushing when nothing
+changed.
+
+```sh
+ssh-keygen -t ed25519 -N '' -C gantumoote-mirror -f dashboard/data/secrets/mirror-key
+# Add mirror-key.pub to your GitHub repo under Settings → Deploy keys with write access,
+# and enable GitHub Pages from the gh-pages branch.
+printf '%s\n' '{"repo": "git@github.com:you/gantumoote.git", "branch": "gh-pages"}' > dashboard/data/mirror.json
+dashboard/.venv/bin/python -m dashboard.mirror
+dashboard/pi/install.sh
+```
+
+`install.sh` enables `gantumoote-mirror.timer` (every 30 minutes) when `dashboard/data/mirror.json` exists.
+
 ## Tracker share links
 
 Sign in and open **Devices & connections → Tracker share links**. Pick one tracker

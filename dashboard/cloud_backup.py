@@ -35,7 +35,7 @@ CONFIG = "cloud-backup.json"
 ARCHIVE = "gantumoote-data.tar.gz.age"
 DIGEST = "content-sha256.txt"
 # Local snapshots, the working clone, and what setup_apple downloads again stay out of the backup.
-SKIP_DIRS = {"backups", "cloud-backup", "FindMy.py", "os-findmy-e"}
+SKIP_DIRS = {"backups", "cloud-backup", "mirror", "FindMy.py", "os-findmy-e"}
 SKIP_FILES = {"CoreADI.x86_64"}
 
 

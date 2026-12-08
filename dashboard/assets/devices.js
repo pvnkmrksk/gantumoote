@@ -3,6 +3,7 @@
 
     const $ = id => document.getElementById(id);
     const boot = window.WALK_BOOT;
+    const ASSET_BASE = window.GANTU_ASSET_BASE || '/assets/';
     const selected = () => new URLSearchParams(location.hash.slice(1)).get('device') ||
         new URLSearchParams(location.search).get('device');
 
@@ -34,7 +35,7 @@
         glyph.setAttribute('aria-hidden', 'true');
         glyph.setAttribute('focusable', 'false');
         const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-        use.setAttribute('href', '/assets/icons.svg#' + icon);
+        use.setAttribute('href', ASSET_BASE + 'icons.svg#' + icon);
         glyph.append(use);
         button.append(glyph, node('span', text));
         if (icon === 'trash') button.classList.add('danger-action');

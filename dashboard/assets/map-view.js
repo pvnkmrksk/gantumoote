@@ -3,18 +3,23 @@
     "use strict";
     const COOKIE = "gantu_appearance";
     const modes = ["watercolor", "street"];
+    const customWatercolor = typeof window.GANTU_WATERCOLOR_TILES === "string" && window.GANTU_WATERCOLOR_TILES;
     const watercolor = {
         version: 8,
         sources: {watercolor: {
             type: "raster",
-            tiles: [location.origin + "/map/watercolor/{z}/{x}/{y}.jpg"],
+            tiles: [customWatercolor || (location.origin + "/map/watercolor/{z}/{x}/{y}.jpg")],
             tileSize: 256,
             maxzoom: 16,
-            attribution: 'Map tiles by <a href="https://stamen.com/">Stamen Design</a> ' +
-                '(<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>), ' +
-                'archived by <a href="https://watercolormaps.collection.cooperhewitt.org/">Cooper Hewitt</a>. ' +
-                'Data by <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> ' +
-                '(<a href="https://creativecommons.org/licenses/by-sa/2.0/">CC BY-SA</a>).',
+            attribution: customWatercolor
+                ? 'Map tiles by <a href="https://carto.com/attributions">CARTO</a>. ' +
+                  'Data by <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> ' +
+                  '(<a href="https://opendatacommons.org/licenses/odbl/">ODbL</a>).'
+                : 'Map tiles by <a href="https://stamen.com/">Stamen Design</a> ' +
+                  '(<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>), ' +
+                  'archived by <a href="https://watercolormaps.collection.cooperhewitt.org/">Cooper Hewitt</a>. ' +
+                  'Data by <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> ' +
+                  '(<a href="https://creativecommons.org/licenses/by-sa/2.0/">CC BY-SA</a>).',
         }},
         layers: [
             {id: "watercolor-paper", type: "background", paint: {"background-color": "#f1eddf"}},

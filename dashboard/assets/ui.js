@@ -3,6 +3,7 @@
 
     const $ = id => document.getElementById(id);
     const boot = window.WALK_BOOT;
+    const ASSET_BASE = window.GANTU_ASSET_BASE || '/assets/';
     const T = window.WalkTrajectory;
     const mapView = window.GantuMapView;
     let archive = boot.history;
@@ -123,7 +124,7 @@
             history.replaceState(history.state, '', '#' + p.toString());
             try {
                 localStorage.setItem('walk-view-v2', JSON.stringify(Object.fromEntries(p)));
-                localStorage.setItem('walk-access', access);
+                if (!window.GANTU_MIRROR) localStorage.setItem('walk-access', access);
             } catch (_) {}
         }, 130);
     }
@@ -1801,7 +1802,7 @@
         button.setAttribute('aria-label', label);
         button.title = label + ' (Space)';
         const use = button.querySelector('use');
-        if (use) use.setAttribute('href', '/assets/icons.svg#' + (playing ? 'pause' : 'play'));
+        if (use) use.setAttribute('href', ASSET_BASE + 'icons.svg#' + (playing ? 'pause' : 'play'));
         else button.textContent = playing ? '❚❚' : '▶';
     }
 
@@ -2089,6 +2090,11 @@
         setTimeout(() => copy(location.href, 'Link to this view copied. It holds no access code: whoever opens it signs in first.'), 180);
     };
     $('copyKey').onclick = async () => {
+        if (window.GANTU_MIRROR) {
+            if ($('accessMessage')) $('accessMessage').textContent = 'Copy the access code from the live Pi dashboard.';
+            toast('Copy the access code from the live Pi dashboard');
+            return;
+        }
         try {
             await navigator.clipboard.writeText(access);
             if ($('accessMessage')) $('accessMessage').textContent = 'Dashboard access code copied.';
@@ -2164,10 +2170,18 @@
             tooltip = [collector.error || '', next ? 'Retry at ' + next : ''].filter(Boolean).join(' · ');
         } else if (collector.state === 'archived') {
             label = 'Collection paused';
+        } else if (collector.state === 'cached') {
+            label = 'Cached snapshot';
+            tone = 'warn';
+            tooltip = collector.snapshot_at ? 'Snapshot saved ' + fullDate(collector.snapshot_at) : 'Read-only cached snapshot';
         }
         setStatus(label, tone, tooltip);
         selectionDetails();
-        if (tone === 'error' || tone === 'warn') $('checked').textContent = label;
+        if (collector.state === 'cached' && collector.snapshot_at) {
+            $('checked').textContent = 'Snapshot ' + shortClock(collector.snapshot_at);
+        } else if (tone === 'error' || tone === 'warn') {
+            $('checked').textContent = label;
+        }
     }
 
     function setTrackerLoading(nextState) {
@@ -2354,6 +2368,11 @@
 
     let registration;
     async function preparePush() {
+        if (window.GANTU_MIRROR) {
+            $('pushstatus').textContent = 'Notifications require the live Pi dashboard.';
+            $('pushbutton').disabled = true;
+            return;
+        }
         if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
         registration = await navigator.serviceWorker.register('/sw.js');
         await navigator.serviceWorker.ready;
@@ -2400,7 +2419,7 @@
         toast(r.ok ? 'Test notification sent' : 'Could not deliver a test notification');
     };
 
-    document.addEventListener('DOMContentLoaded', () => {
+    const startUi = () => {
         if (initialTracker !== trackerId) {
             showTracker({id: initialTracker});
         } else {
@@ -2408,7 +2427,12 @@
             updateStatus();
             refresh();
         }
-    }, {once: true});
+    };
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', startUi, {once: true});
+    } else {
+        startUi();
+    }
 
     preparePush().catch(() => {});
     setInterval(refresh, 10000);
