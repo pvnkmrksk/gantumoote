@@ -43,6 +43,7 @@
             if (!result.added) return 'Apple check complete. No new sightings.';
             return result.added === 1 ? '1 new sighting saved.' : result.added + ' new sightings saved.';
         }
+        if (result.state === 'recent') return 'Apple was checked recently. Showing saved sightings.';
         if (result.state === 'needs_login') return 'Apple sign-in is needed to fetch sightings.';
         if (result.state === 'backoff') {
             if (result.error === 'ClockUnsynchronized') {
@@ -54,7 +55,7 @@
         return 'Dashboard refreshed.';
     }
 
-    async function refreshNow() {
+    async function refreshNow(source) {
         if (pending) return;
         pending = true;
         for (const button of buttons) {
@@ -66,7 +67,7 @@
             let result = await fetchStatus({
                 method: 'POST',
                 headers: {...headers, 'Content-Type': 'application/json'},
-                body: '{}',
+                body: JSON.stringify(source ? {source} : {}),
             });
             const id = result.id;
             const deadline = Date.now() + 120000;
@@ -95,11 +96,11 @@
         }
     }
 
-    for (const button of buttons) button.addEventListener('click', refreshNow);
+    for (const button of buttons) button.addEventListener('click', () => refreshNow());
 
     const nav = performance.getEntriesByType('navigation')[0];
     if (!afterSignIn && nav?.type === 'reload') {
-        document.addEventListener('DOMContentLoaded', refreshNow, {once: true});
+        document.addEventListener('DOMContentLoaded', () => refreshNow('reload'), {once: true});
     }
 
     // The top toolbar is the pull surface so a downward drag on the map still pans it.

@@ -9,7 +9,16 @@ import unittest
 import threading
 from pathlib import Path
 from unittest.mock import patch
-from .portal import Portal, ProviderError, hubble_sensors, status_temperature, valid_key
+from .portal import (
+    MIN_MANUAL_APPLE_FETCH_SECONDS,
+    Portal,
+    ProviderError,
+    RELOAD_APPLE_COOLDOWN_SECONDS,
+    apple_lookback_hours,
+    hubble_sensors,
+    status_temperature,
+    valid_key,
+)
 
 
 class PortalTests(unittest.TestCase):
@@ -112,9 +121,11 @@ class PortalTests(unittest.TestCase):
             self.assertEqual(self.portal.request_apple_fetch({})["state"], "polling")
             return SimpleNamespace(stdout=json.dumps({"ok": True, "devices": {}}))
 
-        with patch("dashboard.portal.time.time", return_value=1000), patch(
-            "dashboard.portal.subprocess.run", side_effect=fetch
-        ) as worker:
+        with (
+            patch("dashboard.portal.time.time", return_value=1000) as clock,
+            patch("dashboard.portal.apple_poll_jitter", return_value=0),
+            patch("dashboard.portal.subprocess.run", side_effect=fetch) as worker,
+        ):
             self.portal.apple(threading.Event(), lambda *args: None)
             self.assertEqual(self.portal.inventory()["apple_poll_minutes"], 20)
             self.assertAlmostEqual(self.portal.apple_next, 2200, delta=1)
@@ -123,6 +134,12 @@ class PortalTests(unittest.TestCase):
             self.assertEqual(Portal(self.root).inventory()["apple_poll_minutes"], 45)
             self.portal.apple(threading.Event(), lambda *args: None)
             self.assertEqual(worker.call_count, 1)
+            # Manual and reload triggers inside the cooldown window do not hit Apple.
+            with self.assertRaisesRegex(ValueError, "checked recently"):
+                self.portal.request_apple_fetch({})
+            self.assertEqual(self.portal.request_apple_fetch({"source": "reload"})["state"], "recent")
+            clock.return_value = 1000 + MIN_MANUAL_APPLE_FETCH_SECONDS
+            self.assertEqual(self.portal.request_apple_fetch({"source": "reload"})["state"], "recent")
             queued = self.portal.request_apple_fetch({})
             self.assertEqual(queued["state"], "queued")
             self.assertEqual(self.portal.request_apple_fetch({}), queued)
@@ -132,7 +149,102 @@ class PortalTests(unittest.TestCase):
             })
             self.portal.apple(threading.Event(), lambda *args: None)
             self.assertEqual(worker.call_count, 2)
-            self.assertAlmostEqual(self.portal.apple_next, 3700, delta=1)
+            self.assertAlmostEqual(
+                self.portal.apple_next, 1000 + MIN_MANUAL_APPLE_FETCH_SECONDS + 45 * 60, delta=1
+            )
+            clock.return_value = 1000 + MIN_MANUAL_APPLE_FETCH_SECONDS + RELOAD_APPLE_COOLDOWN_SECONDS
+            self.assertEqual(self.portal.request_apple_fetch({"source": "reload"})["state"], "queued")
+
+    def test_apple_progressive_lookback_and_mixed_batch(self):
+        from types import SimpleNamespace
+
+        t0 = 1_800_000_000.0
+        self.assertEqual(apple_lookback_hours(None, t0), 168)
+        self.assertEqual(apple_lookback_hours("2027-01-15T08:00:00+00:00", 1_800_000_000.0), 12)
+        checked_at = lambda hours_ago: (
+            __import__("datetime").datetime.fromtimestamp(t0 - hours_ago * 3600, __import__("datetime").timezone.utc).isoformat()
+        )
+        self.assertEqual(apple_lookback_hours(checked_at(0.33), t0), 12)
+        self.assertEqual(apple_lookback_hours(checked_at(6), t0), 12)
+        self.assertEqual(apple_lookback_hours(checked_at(6.5), t0), 24)
+        self.assertEqual(apple_lookback_hours(checked_at(18), t0), 24)
+        self.assertEqual(apple_lookback_hours(checked_at(30), t0), 36)
+        self.assertEqual(apple_lookback_hours(checked_at(200), t0), 168)
+
+        ok_resp = SimpleNamespace(stdout=json.dumps({"ok": True, "devices": {}}))
+        empty_resp = SimpleNamespace(stdout=json.dumps({"ok": False, "error": "AppleEmptyResponseError", "http_status": 200}))
+        with (
+            patch("dashboard.portal.time.time", return_value=t0) as clock,
+            patch("dashboard.portal.now", side_effect=lambda: (
+                __import__("datetime").datetime.fromtimestamp(clock.return_value, __import__("datetime").timezone.utc).isoformat()
+            )),
+            patch("dashboard.portal.apple_poll_jitter", return_value=0),
+            patch("dashboard.portal.subprocess.run", side_effect=[empty_resp, ok_resp, ok_resp, ok_resp]) as worker,
+        ):
+            # Failed initial poll (empty response) must NOT advance checked_at; next retry still requests 7d.
+            self.portal.apple(threading.Event(), lambda *args: None)
+            first_items = json.loads(worker.call_args.kwargs["input"])
+            self.assertEqual(first_items[0]["lookback_hours"], 168)
+            self.assertIsNone(self.portal.device(self.primary)["checked_at"])
+
+            # Succeed after backoff: primary now gets checked_at set.
+            clock.return_value = self.portal.apple_next + 1
+            self.portal.apple(threading.Event(), lambda *args: None)
+            second_items = json.loads(worker.call_args.kwargs["input"])
+            self.assertEqual(second_items[0]["lookback_hours"], 168)
+            self.assertIsNotNone(self.portal.device(self.primary)["checked_at"])
+
+            # Add a second tag; on the next scheduled poll (20 min later), BOTH go in one batch:
+            # existing tag narrows to 12h, brand-new tag pulls full 7 days (168h).
+            second = self.portal.add({"name": "Second", "private_key": self.key(2)})["id"]
+            clock.return_value = self.portal.apple_next + 1
+            self.portal.apple(threading.Event(), lambda *args: None)
+            third_items = {item["id"]: item["lookback_hours"] for item in json.loads(worker.call_args.kwargs["input"])}
+            self.assertEqual(third_items, {self.primary: 12, second: 168})
+
+            # After a 12-hour downtime gap, both tags step up to 24h.
+            clock.return_value += 12 * 3600
+            self.portal.apple(threading.Event(), lambda *args: None)
+            fourth_items = {item["id"]: item["lookback_hours"] for item in json.loads(worker.call_args.kwargs["input"])}
+            self.assertEqual(fourth_items, {self.primary: 24, second: 24})
+
+    def test_apple_schedule_and_backoff_survive_restart_and_429_escalates(self):
+        from types import SimpleNamespace
+
+        t0 = 1_800_000_000.0
+        ok_resp = SimpleNamespace(stdout=json.dumps({"ok": True, "devices": {}}))
+        rate_limited = SimpleNamespace(stdout=json.dumps({"ok": False, "error": "ProviderError", "http_status": 429}))
+        with (
+            patch("dashboard.portal.time.time", return_value=t0) as clock,
+            patch("dashboard.portal.apple_poll_jitter", return_value=30.0),
+            patch("dashboard.portal.subprocess.run", side_effect=[ok_resp, rate_limited, rate_limited]) as worker,
+        ):
+            self.portal.apple(threading.Event(), lambda *args: None)
+            self.assertAlmostEqual(self.portal.apple_next, t0 + 1230.0, delta=1)
+
+            # Restarting the portal mid-interval honors persisted next_poll and does not poll Apple early.
+            restarted = Portal(self.root)
+            self.assertAlmostEqual(restarted.apple_next, t0 + 1230.0, delta=1)
+            restarted.apple(threading.Event(), lambda *args: None)
+            self.assertEqual(worker.call_count, 1)
+
+            # First 429 without Retry-After backs off 30 min (1800s); restarting preserves the backoff.
+            clock.return_value = t0 + 1231.0
+            restarted.apple(threading.Event(), lambda *args: None)
+            self.assertEqual(worker.call_count, 2)
+            self.assertAlmostEqual(restarted.apple_next, clock.return_value + 1800.0, delta=1)
+
+            restarted_after_429 = Portal(self.root)
+            self.assertGreater(restarted_after_429.apple_failures, 0)
+            with self.assertRaisesRegex(ValueError, "backing off"):
+                restarted_after_429.request_apple_fetch({})
+            restarted_after_429.apple(threading.Event(), lambda *args: None)
+            self.assertEqual(worker.call_count, 2)
+
+            # Second consecutive 429 escalates to 1 hour (3600s).
+            clock.return_value = restarted.apple_next + 1
+            restarted.apple(threading.Event(), lambda *args: None)
+            self.assertAlmostEqual(restarted.apple_next, clock.return_value + 3600.0, delta=1)
 
     def test_manual_apple_fetch_and_interval_changes_respect_retry_after(self):
         from types import SimpleNamespace

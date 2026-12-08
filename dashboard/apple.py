@@ -24,6 +24,15 @@ MACHOADI = DATA / "os-findmy-e/tools/machoadi"
 FINDMY = DATA / "FindMy.py"
 COREADI = DATA / "CoreADI.x86_64"
 
+# Apple's findmyservice/v2/fetch empirically caps requests around ~290 keys.
+# Keep all active tags in one POST up to 256 keys, and chunk politely above that.
+MAX_KEYS_PER_BATCH = 256
+FULL_LOOKBACK_HOURS = 7 * 24
+BATCH_PAUSE_SECONDS = 2
+# FindMy.py retries empty HTTP 200 bodies up to 5 times in ~30s and then swallows EmptyResponseError.
+# Cap to 1 retry (2 attempts total) and surface the failure so the collector backs off cleanly.
+MAX_EMPTY_RESPONSE_RETRIES = 1
+
 
 class AppleLoginRequired(Exception):
     pass
@@ -38,6 +47,10 @@ class AppleSessionMissing(AppleLoginRequired):
 
 
 class AppleIdentityMismatch(AppleLoginRequired):
+    pass
+
+
+class AppleEmptyResponseError(Exception):
     pass
 
 
@@ -249,33 +262,84 @@ def sign_in_error(exc):
     return "Apple sign-in could not finish. Check your account and trusted device, or see the OpenHaystack guide."
 
 
+def clamp_lookback_hours(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return FULL_LOOKBACK_HOURS
+    return min(FULL_LOOKBACK_HOURS, max(1, math.ceil(value)))
+
+
+def apply_fetch_windows(payload, lookback_by_hash):
+    """Narrow each fetch entry's startDate/startDateSecondary to its progressive lookback window."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("fetch"), list):
+        return payload
+    entries = []
+    for entry in payload["fetch"]:
+        if not isinstance(entry, dict):
+            entries.append(entry)
+            continue
+        end_ms = entry.get("endDate")
+        ids = list(entry.get("primaryIds") or ()) + list(entry.get("secondaryIds") or ())
+        windows = [lookback_by_hash[ident] for ident in ids if ident in lookback_by_hash]
+        if isinstance(end_ms, (int, float)) and not isinstance(end_ms, bool) and windows:
+            hours = clamp_lookback_hours(max(windows))
+            start_ms = int(end_ms) - hours * 3600 * 1000
+            entry = {**entry, "startDate": start_ms, "startDateSecondary": start_ms}
+        entries.append(entry)
+    return {**payload, "fetch": entries}
+
+
 def fetch():
     account = None
     status = retry_after = None
     try:
+        devices = json.load(sys.stdin)
+        if not devices:
+            return {"ok": True, "devices": {}}
         prepare_imports()
         if not SESSION.is_file() or not (IDENTITY / "identity.json").is_file():
             raise AppleSessionMissing()
         account = apple_account(json.loads(SESSION.read_text()))
         from findmy import KeyPair
 
+        keys = [KeyPair.from_b64((DATA / d["key_file"]).read_text().strip()) for d in devices]
+        lookback_by_hash = {}
+        for device, key in zip(devices, keys):
+            hours = clamp_lookback_hours(device.get("lookback_hours"))
+            key_hash = key.hashed_adv_key_b64
+            lookback_by_hash[key_hash] = max(lookback_by_hash.get(key_hash, 0), hours)
+
         request = account._asyncacc._http.post
+        empty_responses = 0
 
         async def observed_post(*args, **kwargs):
-            nonlocal status, retry_after
+            nonlocal status, retry_after, empty_responses
+            body = kwargs.get("json")
+            is_fetch = isinstance(body, dict) and isinstance(body.get("fetch"), list)
+            if is_fetch:
+                kwargs = {**kwargs, "json": apply_fetch_windows(body, lookback_by_hash)}
             response = await request(*args, **kwargs)
             status = response.status_code
             retry_after = response.headers.get("Retry-After")
+            if is_fetch:
+                if response.status_code == 200 and not response.text().strip():
+                    empty_responses += 1
+                    if empty_responses > MAX_EMPTY_RESPONSE_RETRIES:
+                        raise AppleEmptyResponseError()
+                else:
+                    empty_responses = 0
             return response
 
         account._asyncacc._http.post = observed_post
-        devices = json.load(sys.stdin)
-        keys = [KeyPair.from_b64((DATA / d["key_file"]).read_text().strip()) for d in devices]
-        batch = account.fetch_location_history(keys)
-        return {
-            "ok": True,
-            "devices": {
-                device["id"]: [
+        reports_by_device = {}
+        for offset in range(0, len(devices), MAX_KEYS_PER_BATCH):
+            if offset > 0:
+                time.sleep(BATCH_PAUSE_SECONDS)
+            chunk_devices = devices[offset : offset + MAX_KEYS_PER_BATCH]
+            chunk_keys = keys[offset : offset + MAX_KEYS_PER_BATCH]
+            empty_responses = 0
+            batch = account.fetch_location_history(chunk_keys)
+            for device, key in zip(chunk_devices, chunk_keys):
+                reports_by_device[device["id"]] = [
                     {
                         "timestamp": report.timestamp.isoformat(),
                         "latitude": report.latitude,
@@ -286,9 +350,7 @@ def fetch():
                     }
                     for report in batch.get(key, [])
                 ]
-                for device, key in zip(devices, keys)
-            },
-        }
+        return {"ok": True, "devices": reports_by_device}
     except (Exception, SystemExit) as exc:
         return {"ok": False, "error": type(exc).__name__, "http_status": status, "retry_after": retry_after}
     finally:

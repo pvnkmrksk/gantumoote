@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import math
+import random
 import re
 import sqlite3
 import subprocess
@@ -21,14 +22,44 @@ from urllib.parse import quote, urlencode
 from urllib.error import HTTPError
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from .apple import BrowserSignIn
+from .apple import BrowserSignIn, FULL_LOOKBACK_HOURS, MAX_KEYS_PER_BATCH
 from .hubble_ble import TEMP_UNIT, VCC_UNIT, parse_sensors
 from .settings import PROJECT, REGISTRY, write_private
 
 DEFAULT_APPLE_POLL_MINUTES = 20
+RECENT_APPLE_LOOKBACK_HOURS = 12
+MEDIUM_APPLE_LOOKBACK_HOURS = 24
+APPLE_LOOKBACK_OVERLAP_HOURS = 6
+MIN_MANUAL_APPLE_FETCH_SECONDS = 120
+RELOAD_APPLE_COOLDOWN_SECONDS = 300
+MAX_PERSISTED_POLL_DELAY_SECONDS = 86400
 ALL_TRACKERS = "all"
 TIMESYNC_MARKER = Path("/run/systemd/timesync/synchronized")
 CLOCK_RETRY_SECONDS = 15
+
+
+def apple_lookback_hours(checked_at, now_ts=None):
+    """Pull full 7-day history on first fetch, then narrow progressively to 12h/24h once caught up."""
+    if not checked_at:
+        return FULL_LOOKBACK_HOURS
+    try:
+        checked_ts = (
+            datetime.fromisoformat(checked_at.replace("Z", "+00:00")).astimezone(timezone.utc).timestamp()
+        )
+    except (AttributeError, TypeError, ValueError):
+        return FULL_LOOKBACK_HOURS
+    current_ts = time.time() if now_ts is None else now_ts
+    age_hours = max(0.0, (current_ts - checked_ts) / 3600)
+    if age_hours <= RECENT_APPLE_LOOKBACK_HOURS - APPLE_LOOKBACK_OVERLAP_HOURS:
+        return RECENT_APPLE_LOOKBACK_HOURS
+    if age_hours <= MEDIUM_APPLE_LOOKBACK_HOURS - APPLE_LOOKBACK_OVERLAP_HOURS:
+        return MEDIUM_APPLE_LOOKBACK_HOURS
+    return min(FULL_LOOKBACK_HOURS, math.ceil(age_hours + APPLE_LOOKBACK_OVERLAP_HOURS))
+
+
+def apple_poll_jitter(interval_seconds):
+    """Add 0-10% positive jitter (capped at 2 min) so scheduled polls aren't metronomic."""
+    return random.uniform(0.0, min(120.0, max(0.0, interval_seconds) * 0.1))
 
 
 def clock_synchronized():
@@ -153,9 +184,30 @@ class Portal:
             setting = c.execute(
                 "SELECT value FROM collector_settings WHERE key='apple_poll_minutes'"
             ).fetchone()
+            apple_state = c.execute(
+                """SELECT MAX(next_poll), MAX(checked_at),
+                          MAX(CASE WHEN state='backoff' AND coalesce(error,'')!='ClockUnsynchronized'
+                                   THEN 1 ELSE 0 END)
+                   FROM devices WHERE provider='openhaystack' AND active=1 AND deleted=0"""
+            ).fetchone()
         self.apple_poll_minutes = setting[0] if setting else DEFAULT_APPLE_POLL_MINUTES
-        self.apple_next = 0
-        self.apple_failures = 0
+        now_ts = time.time()
+        persisted_next = apple_state[0] if apple_state and apple_state[0] else 0
+        self.apple_next = (
+            min(persisted_next, now_ts + MAX_PERSISTED_POLL_DELAY_SECONDS) if persisted_next > now_ts else 0
+        )
+        self.apple_failures = 1 if self.apple_next and apple_state and apple_state[2] else 0
+        self.apple_last_fetch = 0
+        if apple_state and apple_state[1]:
+            try:
+                checked_ts = (
+                    datetime.fromisoformat(apple_state[1].replace("Z", "+00:00"))
+                    .astimezone(timezone.utc)
+                    .timestamp()
+                )
+                self.apple_last_fetch = min(checked_ts, now_ts)
+            except ValueError:
+                self.apple_last_fetch = 0
         self.apple_login = None
         self.apple_waiting_clock = False
         self.apple_sign_in = BrowserSignIn(self.apple_signed_in)
@@ -600,16 +652,26 @@ class Portal:
         with self.lock:
             return dict(self.apple_progress)
 
-    def request_apple_fetch(self, _data):
+    def request_apple_fetch(self, data):
+        source = data.get("source") if isinstance(data, dict) else None
         with self.lock:
             if self.apple_login:
                 raise ValueError("Apple sign-in is needed before fetching again.")
             if self.apple_running or self.apple_progress["state"] == "queued":
                 return self.apple_fetch_status()
-            if self.apple_failures and time.time() < self.apple_next:
+            now_ts = time.time()
+            if self.apple_failures and now_ts < self.apple_next:
                 raise ValueError("Apple fetching is backing off. Try again after the next scheduled check.")
             if not any(d["active"] and d["provider"] == "openhaystack" for d in self.devices()):
                 return {"state": "idle"}
+            cooldown = RELOAD_APPLE_COOLDOWN_SECONDS if source == "reload" else MIN_MANUAL_APPLE_FETCH_SECONDS
+            remaining = (self.apple_last_fetch + cooldown) - now_ts
+            if self.apple_last_fetch and 0 < remaining <= cooldown:
+                retry_at = datetime.fromtimestamp(self.apple_last_fetch + cooldown, timezone.utc).isoformat()
+                if source == "reload":
+                    return {"state": "recent", "retry_at": retry_at}
+                wait = f"{math.ceil(remaining / 60)} min" if remaining > 60 else f"{math.ceil(remaining)} s"
+                raise ValueError(f"Apple was checked recently. Wait {wait} before fetching again.")
             self.apple_next = 0
             self.apple_progress = {"id": uuid.uuid4().hex, "state": "queued"}
             return self.apple_fetch_status()
@@ -666,14 +728,23 @@ class Portal:
         ids = [d["id"] for d in ds]
         start = time.monotonic()
         try:
-            items = [{"id": d["id"], **json.loads(d["config"])} for d in ds]
+            now_ts = time.time()
+            items = [
+                {
+                    "id": d["id"],
+                    **json.loads(d["config"]),
+                    "lookback_hours": apple_lookback_hours(d.get("checked_at"), now_ts),
+                }
+                for d in ds
+            ]
+            chunks = max(1, math.ceil(len(items) / MAX_KEYS_PER_BATCH))
             result = subprocess.run(
                 [sys.executable, "-m", "dashboard.apple", "fetch"],
                 cwd=PROJECT,
                 input=json.dumps(items),
                 capture_output=True,
                 text=True,
-                timeout=100,
+                timeout=max(100, 60 * chunks + 40),
             )
             data = json.loads(result.stdout)
             if not data.get("ok"):
@@ -709,9 +780,11 @@ class Portal:
                         d["id"],
                     )
             with self.lock:
-                delay = max(1, 60 * self.apple_poll_minutes - (time.monotonic() - start))
+                interval = 60 * self.apple_poll_minutes
+                delay = max(1, interval - (time.monotonic() - start)) + apple_poll_jitter(interval)
                 self.apple_failures = 0
-                self.apple_next = time.time() + delay
+                self.apple_last_fetch = time.time()
+                self.apple_next = self.apple_last_fetch + delay
                 self.status(ids, "ok", delay=delay)
                 self.apple_progress = {**self.apple_progress, "state": "ok", "added": new_sightings}
         except Exception as e:
@@ -720,7 +793,10 @@ class Portal:
                 backoff = min(3600, 300 * 2 ** min(self.apple_failures - 1, 4))
                 delay = max(60 * self.apple_poll_minutes, backoff)
                 if isinstance(e, ProviderError):
-                    delay = max(delay, e.retry, 900 if e.code == 429 else 0)
+                    rate_limit_floor = (
+                        min(14400, 1800 * 2 ** min(self.apple_failures - 1, 3)) if e.code == 429 else 0
+                    )
+                    delay = max(delay, e.retry, rate_limit_floor)
                 self.apple_next = time.time() + delay
                 detail = (
                     f"{e.name}:{e.code}"
